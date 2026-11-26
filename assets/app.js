@@ -54,6 +54,9 @@
     sales: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6"/></svg>',
     reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
     staff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/></svg>',
+    chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4V5z"/><path d="M8 9h8M8 12h5"/></svg>',
+    me: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-5h4v5"/></svg>',
+    clients: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
     close: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'
   };
@@ -101,7 +104,8 @@
     stockFilter: 'all', stockSearch: '',
     salesDate: ymd(),
     report: { preset: 'today', from: ymd(), to: ymd() },
-    syncing: false, cartOpen: false
+    syncing: false, cartOpen: false,
+    execs: LS.get('fx_execs', []), exec: null, clientTab: 'calls', callTab: 'due'
   };
   function isManager() { return S.user && S.user.role === 'manager'; }
   function activeStores() { return S.stores.filter(function (x) { return x.active; }); }
@@ -189,9 +193,10 @@
 
   function refreshMe() {
     return api('me').then(function (d) {
-      S.user = d.user; S.settings = d.settings; S.stores = d.stores || [];
-      LS.set('fx_user', S.user); LS.set('fx_settings', S.settings); LS.set('fx_stores', S.stores);
+      S.user = d.user; S.settings = d.settings; S.stores = d.stores || []; S.execs = d.execs || [];
+      LS.set('fx_execs', S.execs); LS.set('fx_user', S.user); LS.set('fx_settings', S.settings); LS.set('fx_stores', S.stores);
       updateStoreBtn();
+      if ($('#nav') && !!$('#nav [data-view=chat]') !== canChat()) { $('#nav').innerHTML = navButtons(); $('#bnav').innerHTML = navButtons(); updateNavCounts(); updateCallCount(); updateChatCount(); }
     }).catch(function () { /* offline: use cached */ });
   }
 
@@ -257,7 +262,8 @@
   function cartLines() {
     return S.cart.map(function (c) {
       var p = productById(c.product_id) || { name: c.name, variant: c.variant, price: c.price };
-      return { product_id: c.product_id, name: p.name, variant: p.variant, price: p.price, qty: c.qty };
+      var deal = c.deal != null && c.product_id > 0;
+      return { product_id: c.product_id, name: p.name, variant: p.variant, price: deal ? c.deal : p.price, list: deal ? p.price : null, dealSrc: deal ? c.dealSrc : null, qty: c.qty };
     });
   }
   function productById(id) { for (var i = 0; i < S.products.length; i++) if (S.products[i].id === id) return S.products[i]; return null; }
@@ -298,6 +304,7 @@
   function closeModal() {
     if (!modalState) return;
     var m = modalState; modalState = null;
+    if (S._map) { clearTimeout(S._map.timer); S._map = null; }
     m.el.remove();
     if (m.onClose) m.onClose();
   }
@@ -390,7 +397,7 @@
         S.token = d.token; S.user = d.user;
         LS.set('fx_token', S.token); LS.set('fx_user', S.user);
         nativeRefresh();
-        return refreshMe().then(refreshProducts).then(function () { S.view = 'sell'; renderApp(); syncQueue(); });
+        return refreshMe().then(refreshProducts).then(function () { S.view = isExec() ? 'me' : 'sell'; renderApp(); syncQueue(); });
       }).catch(function (e2) {
         btn.disabled = false;
         err.textContent = e2.offline ? 'No internet. Connect to Wi-Fi or mobile data to log in.' : e2.message;
@@ -401,7 +408,8 @@
 
   // ---------------------------------------------------------------- app shell
   function navItems() {
-    var items = [['sell', 'Sell'], ['stock', 'Stock'], ['sales', 'Sales']];
+    var items = isExec() ? [['me', 'My day'], ['sell', 'Sell'], ['clients', 'Clients'], ['chat', 'Chat'], ['stock', 'Stock'], ['sales', 'Sales']] : [['sell', 'Sell'], ['stock', 'Stock'], ['sales', 'Sales'], ['clients', 'Clients']];
+    if (isManager() && (S.execs || []).length) items.push(['chat', 'Chat']);
     if (isManager()) items.push(['reports', 'Reports'], ['staff', 'Team']);
     return items;
   }
@@ -421,9 +429,9 @@
       '<button class="net" id="net" data-act="net"></button>' +
       '<button class="btn icon-btn ghost theme-btn" id="theme-btn" data-act="theme-toggle"></button>' +
       '<button class="user-btn" data-act="user-menu"><span class="avatar">' + esc(initials(S.user.name)) + '</span><span class="u-name">' + esc(S.user.name) + '</span></button>' +
-      '</header><div class="install-bar hidden" id="install-bar"></div><main class="view" id="view"></main>' +
+      '</header><div class="ask-bar hidden" id="ask-bar"></div><div class="ask-bar sum-bar hidden" id="sum-bar"></div><div class="install-bar hidden" id="install-bar"></div><main class="view" id="view"></main>' +
       '<nav class="bnav" id="bnav">' + navButtons() + '</nav></div>';
-    updateNet(); updateNavCounts(); applyTheme(); updateStoreBtn(); updateInstallBar(); renderView();
+    updateNet(); updateNavCounts(); applyTheme(); updateStoreBtn(); updateInstallBar(); renderView(); updateCallCount(); checkPriceAsks(); updateChatCount(); checkSummaryBar(); loadAtt();
   }
   function updateStoreBtn() {
     var b = $('#store-btn'); if (!b) return;
@@ -467,6 +475,8 @@
   }
   function renderView() {
     if (S.view === 'reports' && !isManager()) S.view = 'sell'; // staff have no Reports
+    if (S.view === 'me' && !isExec() && !S.meUser) S.view = 'sell';
+    if (S.view !== 'me') S.meUser = null;
     $$('#nav button, #bnav button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-view') === S.view); });
     var v = $('#view'); v.scrollTop = 0;
     if (S.view === 'sell') renderSell();
@@ -474,6 +484,9 @@
     else if (S.view === 'sales') renderSales();
     else if (S.view === 'reports') renderReports();
     else if (S.view === 'staff') renderStaff();
+    else if (S.view === 'me') renderMyDay();
+    else if (S.view === 'clients') renderClients();
+    else if (S.view === 'chat') { if (!canChat()) { S.view = 'sell'; renderSell(); } else renderChat(); }
   }
 
   // ---------------------------------------------------------------- SELL
@@ -635,7 +648,11 @@
       if (S.online) { toast(p.stock <= 0 ? shortName(p.name) + ' ' + p.variant + ' is SOLD OUT.' : 'Only ' + p.stock + ' left of ' + shortName(p.name) + ' ' + p.variant + '.', true); return false; }
       toast('Stock shows ' + Math.max(0, p.stock) + ' — added anyway because you are offline.', true);
     }
-    if (line) line.qty = want; else S.cart.push({ product_id: id, qty: 1 });
+    if (line) line.qty = want; else {
+      line = { product_id: id, qty: 1 };
+      var cpr = S.customer && S.customer.prices; if (cpr && cpr[id] != null) { line.deal = cpr[id]; line.dealSrc = 'client'; }
+      S.cart.push(line);
+    }
     lastAdd = { id: id, at: Date.now() };
     updateTileCounts(); renderCart();
     flashAdded(shortName(p.name) + ' ' + p.variant, before);
@@ -719,17 +736,21 @@
         lines.map(function (l) {
           var p = productById(l.product_id) || {};
           return '<div class="cline">' + (p.image ? '<img src="' + esc(thumb(p.image, 120)) + '" alt="" onerror="this.remove()">' : '<span class="cl-ph">' + (l.product_id < 0 ? '🎁' : esc(shortName(l.name).charAt(0))) + '</span>') +
-            '<div class="cl-mid"><b>' + esc(shortName(l.name)) + '</b><span>' + (l.variant ? esc(l.variant) + ' · ' : '') + money(l.price) + '</span></div>' +
+            '<div class="cl-mid"><b>' + esc(shortName(l.name)) + '</b>' + (canDeal() && l.product_id > 0 ?
+              (l.variant ? '<span>' + esc(l.variant) + '</span>' : '') + '<button class="price-btn' + (l.list != null ? ' deal' : '') + '" data-act="deal" data-id="' + l.product_id + '">' + (l.list != null ? '<s>' + money(l.list) + '</s> ' : '') + money(l.price) + ' <i>✎</i></button>' :
+              '<span>' + (l.variant ? esc(l.variant) + ' · ' : '') + (l.list != null ? '<s>' + money(l.list) + '</s> ' : '') + money(l.price) + (l.dealSrc === 'client' ? ' · client price' : '') + '</span>') + '</div>' +
             '<div class="qty big"><button data-act="qty" data-id="' + l.product_id + '" data-d="-1" aria-label="One less">−</button><span>' + l.qty + '</span>' +
             '<button data-act="qty" data-id="' + l.product_id + '" data-d="1" aria-label="One more">+</button></div></div>';
         }).join('') + freeLineHtml()) + '</div>' +
       '<div class="cart-foot">' +
       (empty ? '' : '<div class="foot-btns"><button class="fbtn' + (c ? ' on' : '') + '" data-act="customer"><span>👤</span><b>' + (c ? esc(c.name || c.phone || c.email) : 'Customer / Member') + '</b></button>' +
-        '<button class="fbtn' + (S.coupon || d ? ' on' : '') + '" data-act="more2"><span>🎟</span><b>' + (S.coupon ? esc(S.coupon.code) : d ? 'Discount' : 'Coupon / Discount') + '</b></button></div>') +
+        '<button class="fbtn' + (S.coupon || d ? ' on' : '') + '" data-act="more2"><span>🎟</span><b>' + (S.coupon ? esc(S.coupon.code) : d ? 'Discount' : 'Coupon / Discount') + '</b></button>' +
+        (isExec() ? '<div class="soldby-me">🧑‍💼 Sold by you</div>' : (S.execs || []).length ? '<button class="fbtn wide' + (S.exec ? ' on' : '') + '" data-act="soldby"><span>🧑‍💼</span><b>' + (S.exec && execById(S.exec) ? 'Sold by ' + esc(execById(S.exec).name) : 'Sold by: pick sales executive') + '</b></button>' : '') + '</div>') +
       (t.discount ? '<div class="t-row"><span>Discount</span><span class="num">−' + money(t.discount) + '</span></div>' : '') +
       (S.coupon && !empty ? '<div class="t-row coupon-row"><span>🎟 ' + esc(S.coupon.code) + (S.coupon.kind === 'free' ? ' — free gift added' : '') + '</span><span class="num">' +
         (!t.couponOk ? 'needs ₹' + money(Math.round(S.coupon.min * 100)) : t.coupon ? '−' + money(t.coupon) : 'FREE') + '</span></div>' : '') +
       (st.vat_rate > 0 && !empty ? '<div class="t-row"><span>GST ' + st.vat_rate + '%' + (st.prices_include_vat ? ' (included)' : '') + '</span><span class="num">' + money(t.vat) + '</span></div>' : '') +
+      (!empty && (isExec() || isManager()) ? '<button class="btn block quote-btn" data-act="quote-make">📄 ' + (S.quoteId ? 'Save as a new quotation' : 'Quotation (price on WhatsApp)') + '</button>' : '') +
       '<button class="pay-big" data-act="pay-open"' + (empty ? ' disabled' : '') + '><span>PAY</span><b class="num">' + inr(t.total) + '</b></button>' +
       '</div>';
     var fab = $('#cart-fab');
@@ -868,6 +889,8 @@
         if (fp && !$('#c-phone').value.trim()) { var fs = splitPhone(fp); $('#c-cc').value = fs.iso; $('#c-phone').value = fs.num; }
         var where = [];
         if (c) where.push('🏬 ' + (c.visits || 0) + ' store purchase' + (c.visits === 1 ? '' : 's'));
+        if (c && c.exec_name) where.push('🧑‍💼 Client of ' + esc(c.exec_name) + (c.area ? ' · ' + esc(c.area) : ''));
+        if (c && c.prices && Object.keys(c.prices).length) where.push('💲 ' + Object.keys(c.prices).length + ' agreed price' + (Object.keys(c.prices).length === 1 ? '' : 's') + ' — filled in by themselves');
         if (w) where.push('🌐 ' + w.orders + ' fomaxo.in order' + (w.orders === 1 ? '' : 's') + ' (last ' + esc(w.last_order) + ')');
         if (wc) where.push('🇦🇪 ' + wc.orders + ' fomaxo.com order' + (wc.orders === 1 ? '' : 's') + ' · AED ' + Math.round(wc.spent_aed / 100).toLocaleString('en-IN') + ' (last ' + esc(wc.last_order) + ')');
         $('#c-info').innerHTML = '<div class="found"><b>✓ Found: ' + esc(titleCase(name) || 'customer') + '</b><div class="small">' + where.join('<br>') + '</div></div>' +
@@ -895,10 +918,12 @@
     var id = uuid();
     var p = {
       uuid: id, receipt_token: randHex(16), method: method, store_id: curStoreId(),
-      items: cartLines().map(function (l) { return l.product_id < 0 ? { product_id: 0, name: l.name, qty: l.qty, price: l.price } : { product_id: l.product_id, qty: l.qty, price: l.price }; }),
+      items: cartLines().map(function (l) { return l.product_id < 0 ? { product_id: 0, name: l.name, qty: l.qty, price: l.price } : l.list != null ? { product_id: l.product_id, qty: l.qty, price: l.price, deal_price: l.price } : { product_id: l.product_id, qty: l.qty, price: l.price }; }),
+      exec_id: isExec() ? S.user.id : (S.exec || 0),
       discount: S.discount, customer: S.customer ? { phone: S.customer.phone, name: S.customer.name, email: S.customer.email || '' } : null,
       coupon: S.coupon ? S.coupon.code : '',
       coupon_info: S.coupon ? { kind: S.coupon.kind, amount: S.coupon.amount, label: S.coupon.label, free_product_id: S.coupon.free ? S.coupon.free.product_id : 0 } : null,
+      quote_id: S.quoteId && S.cart.length ? S.quoteId : 0,
       created_at: stamp()
     };
     for (var k in extra) p[k] = extra[k];
@@ -1003,7 +1028,7 @@
   }
   function afterSale(sale) {
     nativeRefresh();
-    S.cart = []; S.discount = null; S.customer = null; S.coupon = null;
+    S.cart = []; S.discount = null; S.customer = null; S.coupon = null; S.exec = null; S.quoteId = null;
     setCartOpen(false);
     if (S.view === 'sell') { updateTileCounts(); renderCart(); }
     if (!sale.queued) refreshProducts();
@@ -1065,16 +1090,16 @@
 
   // ---------------------------------------------------------------- RECEIPT
   var METHOD = { cash: 'Cash', upi: 'UPI', card: 'Card', razorpay: 'Razorpay' };
-  function paperHtml(s) {
+  function paperHtml(s, qt) {
     var st = S.settings;
     return '<div class="paper">' +
       '<div class="p-brand">' + esc(st.store_name) + '</div>' +
       (st.store_tagline ? '<div class="p-tag">' + esc(st.store_tagline) + '</div>' : '') +
       '<div class="p-small">' + [multiStore() && s.store_name ? s.store_name : '', s.store_address || st.store_address, s.store_phone || st.store_phone, st.store_gstin ? 'GSTIN ' + st.store_gstin : ''].filter(Boolean).map(esc).join('<br>') + '</div>' +
-      '<div class="p-title">' + (st.store_gstin ? 'TAX INVOICE' : 'RECEIPT') + '</div>' +
-      '<div class="p-meta"><div><span>Receipt</span><b>' + esc(s.receipt_no) + '</b></div>' +
+      '<div class="p-title">' + (qt ? 'QUOTATION' : st.store_gstin ? 'TAX INVOICE' : 'RECEIPT') + '</div>' +
+      '<div class="p-meta"><div><span>' + (qt ? 'Quotation' : 'Receipt') + '</span><b>' + esc(s.receipt_no) + '</b></div>' +
       '<div><span>Date</span><span>' + niceDate(s.created_at) + '</span></div>' +
-      '<div><span>Served by</span><span>' + esc(s.staff_name) + '</span></div>' +
+      '<div><span>' + (qt ? 'Sales executive' : 'Served by') + '</span><span>' + esc(s.staff_name) + '</span></div>' +
       (s.customer_name || s.customer_phone ? '<div><span>Customer</span><span>' + esc((s.customer_name || '') + ' ' + (s.customer_phone || '')) + '</span></div>' : '') +
       '</div><hr>' +
       s.items.map(function (it) {
@@ -1087,16 +1112,17 @@
       (s.vat > 0 ? '<div class="p-tot"><span>GST ' + st.vat_rate + '%' + (st.prices_include_vat ? ' (incl.)' : '') + '</span><span class="num">' + money(s.vat) + '</span></div>' +
         '<div class="p-tot"><span>CGST ' + st.vat_rate / 2 + '% / SGST ' + st.vat_rate / 2 + '%</span><span class="num">' + money(s.vat - Math.floor(s.vat / 2)) + ' / ' + money(Math.floor(s.vat / 2)) + '</span></div>' : '') +
       '<div class="p-grand"><span>TOTAL ₹</span><span class="num">' + money(s.total) + '</span></div>' +
-      '<div class="p-tot"><span>Paid by</span><span>' + esc(METHOD[s.method] || s.method) + (s.payment_ref ? ' (' + esc(s.payment_ref) + ')' : '') + '</span></div>' +
+      (qt ? '<div class="p-tot"><span>Valid until</span><span>' + esc(niceDate(qt.valid_until + ' 00:00:00').split(',')[0]) + '</span></div>' + (qt.note ? '<div class="p-foot">' + esc(qt.note) + '</div>' : '') :
+        '<div class="p-tot"><span>Paid by</span><span>' + esc(METHOD[s.method] || s.method) + (s.payment_ref ? ' (' + esc(s.payment_ref) + ')' : '') + '</span></div>') +
       (s.method === 'cash' && s.cash_given != null ? '<div class="p-tot"><span>Cash given</span><span class="num">' + money(s.cash_given) + '</span></div><div class="p-tot"><span>Change</span><span class="num">' + money(s.change_due) + '</span></div>' : '') +
       (s.customer_tier ? '<div class="p-tier">FOMAXO ' + esc(s.customer_tier) + ' MEMBER</div>' : '') +
-      '<div class="p-foot">' + esc(st.receipt_footer) + '</div>' + receiptQr(s) + '</div>';
+      '<div class="p-foot">' + esc(qt ? 'Reply on WhatsApp to confirm your order.' : st.receipt_footer) + '</div>' + receiptQr(s, qt ? 'Scan to open this quotation' : '') + '</div>';
   }
-  function receiptQr(s) {
+  function receiptQr(s, label) {
     if (!s.receipt_url || typeof qrcode !== 'function') return '';
     try {
       var qr = qrcode(0, 'M'); qr.addData(s.receipt_url); qr.make();
-      return '<div class="p-qr">' + qr.createSvgTag({ cellSize: 3, margin: 0, scalable: true }) + '<div>Scan for your digital receipt</div></div>';
+      return '<div class="p-qr">' + qr.createSvgTag({ cellSize: 3, margin: 0, scalable: true }) + '<div>' + esc(label || 'Scan for your digital receipt') + '</div></div>';
     } catch (e) { return ''; }
   }
   var currentReceipt = null;
@@ -1111,7 +1137,7 @@
       '<button class="pchoice slim" data-act="r-wa"><span class="pi">📲</span><b>Send receipt</b><small>WhatsApp</small></button>' +
       '<button class="pchoice slim" data-act="r-print"><span class="pi">🖨</span><b>Print</b><small>Receipt printer</small></button>' +
       '<button class="pchoice slim" data-act="r-show"><span class="pi">🧾</span><b>Show receipt</b><small>QR, PDF, email</small></button>' +
-      '</div><button class="btn gold big block next-btn" data-act="modal-close">Next customer →</button>', { noClose: true });
+      '</div>' + feedbackHtml(s) + '<button class="btn gold big block next-btn" data-act="modal-close">Next customer →</button>', { noClose: true });
   }
   function canRepay(s) { return !s.queued && ['pending', 'cancelled', 'failed'].indexOf(s.status) >= 0; }
   function repayOpen(id) {
@@ -1355,7 +1381,7 @@
         '<div class="kpi"><div class="k-label">Paid sales</div><div class="k-val">' + paid.length + '</div></div></div>' +
         (d.sales.length ? '<div class="table-wrap"><table class="tbl tbl-sales"><thead><tr><th>Time</th><th>Receipt</th>' + (isManager() ? '<th class="hide-sm">Staff</th>' : '') + '<th class="hide-sm">Paid by</th><th class="r">Total</th><th class="r">Status</th></tr></thead><tbody>' +
           d.sales.map(function (s) {
-            return '<tr class="click" data-act="s-open" data-id="' + s.id + '"><td class="num">' + niceTime(s.created_at) + '</td><td><b>' + esc(s.receipt_no) + '</b><div class="small muted">' + s.items + ' item' + (s.items === 1 ? '' : 's') + (s.customer_name ? ' · ' + esc(s.customer_name) : '') + (s.offline ? ' · offline' : '') + (multiStore() && s.store_name ? ' · ' + esc(s.store_name) : '') + (s.status === 'cancelled' && /^CANCELLED: /.test(s.note || '') ? '<div>' + esc(s.note.slice(11)) + '</div>' : '') + '</div></td>' +
+            return '<tr class="click" data-act="s-open" data-id="' + s.id + '"><td class="num">' + niceTime(s.created_at) + '</td><td><b>' + esc(s.receipt_no) + '</b><div class="small muted">' + s.items + ' item' + (s.items === 1 ? '' : 's') + (s.customer_name ? ' · ' + esc(s.customer_name) : '') + (s.exec_name ? ' · 🧑‍💼 ' + esc(s.exec_name) : '') + (s.deals ? ' · own price' : '') + (s.offline ? ' · offline' : '') + (multiStore() && s.store_name ? ' · ' + esc(s.store_name) : '') + (s.status === 'cancelled' && /^CANCELLED: /.test(s.note || '') ? '<div>' + esc(s.note.slice(11)) + '</div>' : '') + '</div></td>' +
               (isManager() ? '<td class="hide-sm">' + esc(s.staff_name) + '</td>' : '') + '<td class="hide-sm">' + esc(METHOD[s.method] || s.method) + '</td><td class="r num">' + money(s.total) + '</td><td class="r">' + (STATUS_BADGE[s.status] || esc(s.status)) + '</td></tr>';
           }).join('') + '</tbody></table></div>' : '<div class="empty"><div class="big">No sales on this day</div></div>');
     }).catch(function (e) {
@@ -1443,8 +1469,8 @@
   function renderStaff() {
     var t = S.team;
     if (!t.from) { var r0 = presetRange(t.preset); t.from = r0.from; t.to = r0.to; }
-    var tabs = [['performance', 'Performance'], ['activity', 'Activity'], ['staff', 'Staff logins'], ['stores', 'Stores']];
-    var dated = S.teamTab === 'performance' || S.teamTab === 'activity';
+    var tabs = [['performance', 'Performance'], ['execs', 'Sales executives']].concat((S.execs || []).length ? [['attend', 'Attendance']] : []).concat([['activity', 'Activity'], ['staff', 'Staff logins'], ['stores', 'Stores']]);
+    var dated = S.teamTab === 'performance' || S.teamTab === 'activity' || S.teamTab === 'execs';
     $('#view').innerHTML = '<div class="page"><div class="page-head"><h1>Team</h1><div class="spacer"></div>' +
       '<div class="seg team-tabs">' + tabs.map(function (x) { return '<button data-act="team-tab" data-t="' + x[0] + '" class="' + (S.teamTab === x[0] ? 'active' : '') + '">' + x[1] + '</button>'; }).join('') + '</div></div>' +
       (dated ? '<div class="page-head" style="margin-top:-4px"><div class="seg">' + [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', '7 days'], ['month', 'This month']].map(function (p) {
@@ -1463,6 +1489,7 @@
   function loadTeam() {
     var el = function () { return $('#team-body'); };
     var fail = function (e) { if (el()) el().innerHTML = '<div class="empty">' + esc(e.offline ? 'Needs internet.' : e.message) + '</div>'; };
+    if (S.teamTab === 'attend') { loadAttTeam(); return; }
     if (S.teamTab === 'performance') {
       api('team', { query: teamQuery() }).then(function (d) {
         if (!el()) return;
@@ -1480,6 +1507,11 @@
           '<div class="people">' + team.filter(function (m) { return !m.removed; }).map(function (m) {
             return perfCard(m, best);
           }).join('') + '</div><p class="small muted">Tap a person to see everything they did.</p>';
+      }).catch(fail);
+    } else if (S.teamTab === 'execs') {
+      api('exec_team', { query: teamQuery() }).then(function (d) {
+        if (!el()) return;
+        el().innerHTML = execTeamHtml(d);
       }).catch(fail);
     } else if (S.teamTab === 'activity') {
       var withUsers = S._users ? Promise.resolve() : api('users').then(function (d) { S._users = d.users; });
@@ -1507,11 +1539,11 @@
       api('users').then(function (d) {
         S._users = d.users;
         if (!el()) return;
-        el().innerHTML = '<div class="page-head"><p class="muted grow" style="margin:0">Each person gets their own login. Staff sell and see stock; managers also edit products and stock, void sales and see Reports and Team.</p><button class="btn gold" data-act="u-new">+ Add staff</button></div>' +
+        el().innerHTML = '<div class="page-head"><p class="muted grow" style="margin:0">Each person gets their own login. Staff sell and see stock. Sales executives also set client prices, get commission and call their clients back. Managers also edit products and stock, void sales and see Reports and Team.</p><button class="btn gold" data-act="u-new">+ Add staff</button></div>' +
           '<div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Username</th><th>Role</th>' + (multiStore() ? '<th class="hide-sm">Store</th>' : '') + '<th class="r"></th></tr></thead><tbody>' +
           d.users.map(function (u) {
             var st = u.store_id ? storeById(u.store_id) : null;
-            return '<tr><td><b>' + esc(u.name) + '</b>' + (u.active ? '' : ' <span class="badge off">Switched off</span>') + '</td><td class="muted">' + esc(u.username.toUpperCase()) + '</td><td>' + (u.role === 'manager' ? '<span class="tier-tag">Manager</span>' : 'Staff') + '</td>' +
+            return '<tr><td><b>' + esc(u.name) + '</b>' + (u.active ? '' : ' <span class="badge off">Switched off</span>') + '</td><td class="muted">' + esc(u.username.toUpperCase()) + '</td><td>' + (u.role === 'manager' ? '<span class="tier-tag">Manager</span>' : u.role === 'sales' ? '<span class="tier-tag exec">Sales executive</span>' + (u.commission_pct ? ' <span class="small muted">' + u.commission_pct + '%</span>' : '') : 'Staff') + '</td>' +
               (multiStore() ? '<td class="hide-sm">' + (st ? esc(st.name) : '<span class="muted">Any store</span>') + '</td>' : '') +
               '<td class="r"><button class="btn sm" data-act="u-edit" data-id="' + u.id + '">Edit</button></td></tr>';
           }).join('') + '</tbody></table></div>' +
@@ -1560,7 +1592,7 @@
     var avg = m.sales ? Math.round(m.total / m.sales) : 0, pm = m.methods || {};
     return '<button class="person' + (m.active ? '' : ' off') + '" data-act="t-person" data-id="' + m.id + '">' +
       '<div class="row"><span class="avatar lg">' + esc(initials(m.name)) + '</span><div class="grow"><b>' + esc(m.name) + '</b>' +
-      '<div class="small muted">' + (m.role === 'manager' ? 'Manager' : 'Staff') + (m.store_name ? ' · ' + esc(m.store_name) : multiStore() ? ' · any store' : '') + (m.active ? '' : ' · switched off') + '</div></div>' +
+      '<div class="small muted">' + roleName(m.role) + (m.store_name ? ' · ' + esc(m.store_name) : multiStore() ? ' · any store' : '') + (m.active ? '' : ' · switched off') + '</div></div>' +
       '<span class="dot-status ' + (m.online ? 'on' : '') + '">' + (m.online ? 'Active now' : esc(ago(m.last_seen))) + '</span></div>' +
       '<div class="p-total num">' + inr(m.total) + '</div><div class="bar" style="margin:6px 0 10px"><i style="width:' + (best ? Math.max(2, m.total / best * 100) : 0) + '%"></i></div>' +
       '<div class="p-stats"><span><b>' + m.sales + '</b> sales</span><span><b class="num">' + money(avg) + '</b> avg</span><span><b>' + m.items + '</b> items</span>' +
@@ -1577,7 +1609,7 @@
       var here = d.users.filter(function (u) { return u.store_id === x.id; });
       var others = d.users.filter(function (u) { return u.store_id !== x.id && u.active; });
       box.innerHTML = (here.length ? here.map(function (u) {
-        return '<div class="list-row"><div class="grow"><b>' + esc(u.name) + '</b> <span class="small muted">' + esc(u.username.toUpperCase()) + ' · ' + (u.role === 'manager' ? 'Manager' : 'Staff') + (u.active ? '' : ' · switched off') + '</span></div>' +
+        return '<div class="list-row"><div class="grow"><b>' + esc(u.name) + '</b> <span class="small muted">' + esc(u.username.toUpperCase()) + ' · ' + roleName(u.role) + (u.active ? '' : ' · switched off') + '</span></div>' +
           '<button class="btn sm" type="button" data-act="u-edit" data-id="' + u.id + '" data-back="' + x.id + '">Edit</button>' +
           '<button class="btn sm" type="button" data-act="ss-remove" data-id="' + u.id + '" data-store="' + x.id + '">Move / remove</button></div>';
       }).join('') : '<p class="small muted" style="margin:0 0 10px">Nobody is tied to this store yet. Staff set to <b>All stores</b> can still pick it on their device.</p>') +
@@ -1593,25 +1625,1215 @@
       .catch(function (er) { modalErr(er.message); });
   }
   function userModal(u, presetStore, backStore) {
-    var isNew = !u; u = u || { name: '', username: '', role: 'staff', active: 1, store_id: presetStore || null };
+    var isNew = !u; u = u || { name: '', username: '', role: S._newRole || 'staff', active: 1, store_id: presetStore || null };
+    S._newRole = null;
     openModal(isNew ? 'Add staff' : 'Edit ' + u.name, '<div class="err m-err hidden"></div><form id="u-form">' +
       '<label class="field"><span>Full name</span><input class="input" name="name" required value="' + esc(u.name) + '" autofocus></label>' +
       '<label class="field"><span>Username (for login)</span><input class="input" name="username" required autocapitalize="characters" autocorrect="off" spellcheck="false" value="' + esc(String(u.username || '').toUpperCase()) + '"></label>' +
       '<label class="field"><span>' + (isNew ? 'Password (8+ characters)' : 'New password (leave empty to keep)') + '</span><input class="input" name="password" type="text" autocomplete="new-password" ' + (isNew ? 'required minlength="8"' : '') + '></label>' +
-      '<label class="field"><span>Role</span><select class="input" name="role"><option value="staff"' + (u.role === 'staff' ? ' selected' : '') + '>Staff</option><option value="manager"' + (u.role === 'manager' ? ' selected' : '') + '>Manager</option></select></label>' +
+      '<label class="field"><span>Role</span><select class="input" name="role"><option value="staff"' + (u.role === 'staff' ? ' selected' : '') + '>Staff</option><option value="sales"' + (u.role === 'sales' ? ' selected' : '') + '>Sales executive</option><option value="manager"' + (u.role === 'manager' ? ' selected' : '') + '>Manager</option></select></label>' +
+      '<div id="u-exec" class="exec-box' + (u.role === 'sales' ? '' : ' hidden') + '"><div class="small muted" style="margin-bottom:10px">A sales executive sells, can set the price agreed with each client, asks for feedback and calls their clients back. Every sale they make is in their name.</div><div class="grid2">' +
+        '<label class="field"><span>Commission %</span><input class="input" name="commission_pct" type="number" inputmode="decimal" min="0" max="100" step="0.1" placeholder="e.g. 2.5" value="' + (u.commission_pct || '') + '"></label>' +
+        '<label class="field"><span>Monthly target ₹</span><input class="input" name="month_target" type="number" inputmode="numeric" min="0" step="1000" placeholder="e.g. 200000" value="' + (u.month_target ? u.month_target / 100 : '') + '"></label></div>' +
+        '<label class="field"><span>Lowest price they can give: up to … % below list price</span><div class="phone-row"><input class="input" name="max_below_pct" type="number" inputmode="decimal" min="0" max="100" step="0.5" placeholder="Empty = no limit" value="' + (u.max_below_pct == null ? '' : u.max_below_pct) + '"><span class="unit">%</span></div></label>' +
+        '<p class="small muted" style="margin:-6px 0 12px">Lower than that needs your OK: they press <b>Ask manager to approve</b> and you get Allow / Refuse at the top of your screen. Products can have their own limits (Team → Sales executives → Commission &amp; price limits).</p>' +
+        '<label class="field"><span>Area / locations they cover</span><input class="input" name="area" placeholder="e.g. Edappally, Kakkanad" value="' + esc(u.area || '') + '"></label>' +
+        '<p class="small muted" style="margin:-4px 0 0">To give them clients: Clients → Give an area to…, or open a client.</p></div>' +
       '<label class="field"><span>Store</span><select class="input" name="store_id"><option value="">All stores (picks the store on the device)</option>' +
         S.stores.filter(function (x) { return x.active || u.store_id === x.id; }).map(function (x) { return '<option value="' + x.id + '"' + (u.store_id === x.id ? ' selected' : '') + '>' + esc(x.name) + (x.code ? ' · ' + esc(x.code) : '') + '</option>'; }).join('') + '</select></label>' +
       '<p class="small muted" style="margin:-6px 0 12px">Staff only sell and see stock for their store. Managers start in their store and can still switch to the others.</p>' +
       '<label class="check"><input type="checkbox" name="active" ' + (u.active ? 'checked' : '') + '> Can log in</label>' +
       '<div class="modal-foot">' + (!isNew && u.id !== S.user.id ? '<button class="btn danger" type="button" data-act="u-remove" data-id="' + u.id + '">Remove staff</button>' : '') +
       '<button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn gold" type="submit">Save</button></div></form>');
+    $('#u-form [name=role]').addEventListener('change', function (e) { $('#u-exec').classList.toggle('hidden', e.target.value !== 'sales'); });
     $('#u-form').addEventListener('submit', function (e) {
       e.preventDefault();
       var f = e.target, b = $('[type=submit]', f); b.disabled = true;
-      api('user_save', { body: { id: isNew ? 0 : u.id, name: f.name.value, username: f.username.value, password: f.password.value, role: f.role.value, store_id: f.store_id ? f.store_id.value : '', active: f.active.checked ? 1 : 0 } })
-        .then(function () { closeModal(); toast('Saved.'); S._users = null; loadTeam(); if (backStore) storeModal(backStore); })
+      api('user_save', { body: { id: isNew ? 0 : u.id, name: f.name.value, username: f.username.value, password: f.password.value, role: f.role.value, store_id: f.store_id ? f.store_id.value : '', active: f.active.checked ? 1 : 0,
+        commission_pct: f.commission_pct.value, month_target: f.month_target.value, area: f.area.value, max_below_pct: f.max_below_pct.value } })
+        .then(function () { closeModal(); toast('Saved.'); S._users = null; refreshMe().then(function () { if (S.view === 'staff') loadTeam(); }); if (backStore) storeModal(backStore); })
         .catch(function (er) { b.disabled = false; modalErr(er.message); });
     });
+  }
+
+  // ---------------------------------------------------------------- SALES EXECUTIVES
+  // Role 'sales': My day (target, commission, calls), their own clients, deal prices at the till, feedback and call-backs.
+  var FACES = [[1, '😞', 'Very unhappy'], [2, '🙁', 'Unhappy'], [3, '😐', 'Okay'], [4, '🙂', 'Happy'], [5, '😍', 'Loved it']];
+  var FB_GOOD = ['Loved the scent', 'Great service', 'Will come back', 'Buying as a gift', 'Asked for a bigger size'];
+  var FB_BAD = ['Price too high', 'Wanted another size', 'Out of stock', 'Did not like the scent', 'Had to wait long'];
+  var CALL_WHY = ['New stock has arrived', 'Wants another size', 'Thinking about it', 'Time for a refill', 'Thank-you call', 'Collect payment'];
+  var JOBS = [
+    ['Welcome every customer', 'Help them try and choose a perfume.'],
+    ['Check stock and price first', 'Open Stock before you promise a size.'],
+    ['Put the sale in your name', 'Your sales and commission count only when the sale shows "Sold by" you.'],
+    ['Agree the price', 'Tap the price in the bag to set the price you agreed. It is saved for that client.'],
+    ['Save the customer’s mobile', 'So the sale, the price and the call-back stay with your client.'],
+    ['Ask how they felt', 'Tap a face after the payment.'],
+    ['Call back on the day', 'Every name under Calls to make, today. Press what happened after each call.']
+  ];
+  function isExec() { return S.user && S.user.role === 'sales'; }
+  function canDeal() { return S.user && (S.user.role === 'sales' || S.user.role === 'manager'); }
+  function roleName(r) { return r === 'manager' ? 'Manager' : r === 'sales' ? 'Sales executive' : 'Staff'; }
+  function execById(id) { return (S.execs || []).filter(function (x) { return x.id === id; })[0] || null; }
+  function waLink(phone, text) { var d = String(phone || '').replace(/\D/g, ''); return 'https://wa.me/' + d + (text ? '?text=' + encodeURIComponent(text) : ''); }
+  function telLink(phone) { return 'tel:' + String(phone || '').replace(/[^\d+]/g, ''); }
+  function addDays(n) { var d = new Date(); d.setDate(d.getDate() + n); return ymd(d); }
+  function dueLabel(f) {
+    if (f.status !== 'open') return f.status === 'done' ? '<span class="badge ok">Spoke to them</span>' : '<span class="badge off">Not interested</span>';
+    if (f.overdue) {
+      var days = Math.round((new Date(ymd() + 'T00:00:00') - new Date(f.due + 'T00:00:00')) / 86400000);
+      return '<span class="badge out">Late ' + days + ' day' + (days === 1 ? '' : 's') + '</span>';
+    }
+    if (f.today) return '<span class="badge low">Call today</span>';
+    return '<span class="badge plain">' + esc(niceDate(f.due + ' 00:00:00').split(',')[0]) + '</span>';
+  }
+  function stars(r) { return r == null ? '<span class="muted">—</span>' : '<span class="stars">★</span> ' + r; }
+
+  // ---- calls-to-make counter on the Clients button
+  function updateCallCount() {
+    if (!S.token || !S.online) return;
+    api('followups', { query: '&count=1' + (isManager() ? '&owner=' + S.user.id : '') }).then(function (d) {
+      S.callsDue = d.due;
+      $$('[data-count="clients"]').forEach(function (c) { c.textContent = d.due; c.classList.toggle('hidden', !d.due); });
+    }).catch(function () { /* offline */ });
+  }
+
+  // ---- the till: deal price per line, the client's saved prices, Sold by
+  function applyClientPrices() {
+    var pr = S.customer && S.customer.prices ? S.customer.prices : null;
+    S.cart.forEach(function (c) {
+      if (c.dealSrc === 'manual') return;
+      if (pr && pr[c.product_id] != null) { c.deal = pr[c.product_id]; c.dealSrc = 'client'; }
+      else if (c.dealSrc === 'client') { delete c.deal; delete c.dealSrc; }
+    });
+  }
+  function dealModal(id) {
+    var line = S.cart.filter(function (c) { return c.product_id === id; })[0], p = productById(id);
+    if (!line || !p) return;
+    var cur = line.deal != null ? line.deal : p.price;
+    var lim = isExec() ? belowLimit(p) : null, minP = lim != null ? Math.ceil(p.price * (100 - lim) / 100 / 100) * 100 : 0;
+    var steps = [5, 10, 15].map(function (pc) { var v = Math.round(p.price * (100 - pc) / 100 / 100) * 100; return '<button class="chip" data-act="deal-quick" data-v="' + (v / 100) + '">−' + pc + '% · ' + money(v) + '</button>'; }).join('');
+    openModal('Price for this client', '<div class="err m-err hidden"></div>' +
+      '<div class="deal-head"><b>' + esc(shortName(p.name)) + '</b> ' + esc(p.variant) + '<div class="muted">List price <b class="num">' + inr(p.price) + '</b> each · ' + (p.stock > 0 ? p.stock + ' in stock' : 'out of stock') + '</div></div>' +
+      '<label class="field"><span>Price agreed with the client (₹ each)</span><input class="input big-in" id="deal-in" type="number" inputmode="decimal" min="0" step="0.01" value="' + (cur / 100) + '" autofocus></label>' +
+      '<div class="chips wrap" style="margin-bottom:12px">' + steps + '<button class="chip" data-act="deal-quick" data-v="' + (p.price / 100) + '">List price</button></div>' +
+      '<div id="deal-diff" class="small"></div>' + (lim != null ? '<div class="limit-note" id="deal-limit">Your limit: up to <b>' + lim + '%</b> below list (lowest <b class="num">' + inr(minP) + '</b>). Lower needs the manager\u2019s OK.</div>' : '') +
+      '<p class="small muted">' + (S.customer ? 'Saved for <b>' + esc(S.customer.name || S.customer.phone) + '</b>: next time they buy this, the price is filled in by itself.' : 'Add the customer (👤 below the bag) to remember this price for them.') + ' The owner sees every price below list.</p>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="deal-save" data-id="' + id + '" id="deal-go">Use this price</button></div>');
+    var upd = function () {
+      var v = toFils($('#deal-in').value), d = p.price - v, el = $('#deal-diff');
+      el.innerHTML = d > 0 ? '<span style="color:var(--low)">' + inr(d) + ' below list price (' + Math.round(d * 1000 / p.price) / 10 + '% off)</span>' : d < 0 ? '<span style="color:var(--ok)">' + inr(-d) + ' above list price</span>' : '<span class="muted">Same as list price</span>';
+      var over = lim != null && v < minP && !(line.dealSrc === 'client' && v === line.deal);
+      var go = $('#deal-go'), ln = $('#deal-limit');
+      if (ln) ln.classList.toggle('over', over);
+      go.setAttribute('data-act', over ? 'deal-ask' : 'deal-save');
+      go.textContent = over ? 'Ask manager to approve' : 'Use this price';
+    };
+    $('#deal-in').addEventListener('input', upd); upd();
+  }
+  // The most % below list price this executive may go on a product: the stricter of their own limit and the product's.
+  function belowLimit(p) {
+    var a = S.user ? S.user.max_below_pct : null, b = p ? p.max_below_pct : null;
+    if (a == null) return b == null ? null : b;
+    return b == null ? a : Math.min(a, b);
+  }
+  // Waiting for the manager to allow a price
+  var askTimer = null;
+  function askWait(reqId, productId, price) {
+    clearTimeout(askTimer);
+    var tick = function () {
+      if (!$('#ask-wait')) return;
+      api('price_requests', { query: '&id=' + reqId }).then(function (d) {
+        var r = d.request; if (!r || !$('#ask-wait')) return;
+        if (r.status === 'approved') {
+          var l = S.cart.filter(function (c) { return c.product_id === productId; })[0];
+          if (l) { l.deal = price; l.dealSrc = 'manual'; }
+          closeModal(); renderCart(); toast('✓ ' + (r.decided_by || 'Manager') + ' allowed ' + inr(price) + '.');
+        } else if (r.status === 'rejected') {
+          $('#ask-wait').innerHTML = '<div class="err">✕ ' + esc(r.decided_by || 'The manager') + ' did not allow ' + inr(price) + '. Try a higher price.</div>';
+        } else askTimer = setTimeout(tick, 4000);
+      }).catch(function () { askTimer = setTimeout(tick, 6000); });
+    };
+    askTimer = setTimeout(tick, 3000);
+  }
+  // Managers: price approvals waiting, shown as a bar at the top of every screen
+  function checkPriceAsks() {
+    if (!isManager() || !S.online || !S.token) return;
+    api('price_requests').then(function (d) {
+      var bar = $('#ask-bar'); if (!bar) return;
+      var r = d.requests[0];
+      bar.classList.toggle('hidden', !r);
+      if (!r) return;
+      var off = r.list_price ? Math.round((r.list_price - r.price) * 1000 / r.list_price) / 10 : 0;
+      bar.innerHTML = '<span class="grow">💲 <b>' + esc(r.user_name) + '</b> asks to sell <b>' + esc(shortName(r.product)) + '</b> at <b class="num">' + inr(r.price) + '</b> <span class="muted">(list ' + inr(r.list_price) + ', ' + off + '% below)</span>' +
+        (r.customer_name ? ' for ' + esc(titleCase(r.customer_name)) : '') + (d.requests.length > 1 ? ' · ' + (d.requests.length - 1) + ' more' : '') + '</span>' +
+        '<button class="btn ok-btn" data-act="ask-yes" data-id="' + r.id + '">✓ Allow</button><button class="btn" data-act="ask-no" data-id="' + r.id + '">Refuse</button>';
+    }).catch(function () { /* offline */ });
+  }
+  setInterval(checkPriceAsks, 20000);
+  // ---- live chat: each sales executive with the managers (every manager sees every executive's conversation)
+  function canChat() { return isExec() || (isManager() && (S.execs || []).length > 0); }
+  function updateChatCount() {
+    if (!S.token || !S.online || !canChat()) return;
+    api('chat_unread').then(function (d) { setChatCount(d.unread); }).catch(function () { /* offline */ });
+  }
+  function setChatCount(n) {
+    if (S.chatUnread != null && n > S.chatUnread && S.view !== 'chat') toast('💬 New message' + (isExec() ? ' from the manager' : '') + '. Open Chat.');
+    S.chatUnread = n;
+    $$('[data-count="chat"]').forEach(function (c) { c.textContent = n; c.classList.toggle('hidden', !n); });
+  }
+  setInterval(updateChatCount, 15000);
+  setInterval(function () { if (S.view === 'chat' && S.token && S.online && chatTarget()) chatPoll(); }, 4000);
+
+  function chatTarget() { return isExec() ? S.user.id : S.chatWith || null; }
+  function renderChat() {
+    S.chatMsgs = []; S.chatLast = 0;
+    var mgr = isManager();
+    $('#view').innerHTML = '<div class="chat' + (mgr ? ' with-list' : '') + (mgr && S.chatWith ? ' open' : '') + '">' +
+      (mgr ? '<aside class="chat-list" id="chat-list"><div class="chat-list-head"><h2>Chat</h2><span class="small muted">Your sales executives</span></div><div id="chat-people"><div class="status-line"><span class="spinner"></span> Loading…</div></div></aside>' : '') +
+      '<section class="chat-main" id="chat-main"></section></div>';
+    if (mgr) loadChatList();
+    renderChatMain();
+  }
+  function loadChatList() {
+    api('chat_list').then(function (d) {
+      var box = $('#chat-people'); if (!box) return;
+      S._chats = d.chats;
+      if (!S.chatWith && d.chats.length && window.innerWidth > 700) { S.chatWith = d.chats[0].exec_id; renderChatMain(); }
+      box.innerHTML = d.chats.length ? d.chats.map(function (c) {
+        return '<button class="chat-person' + (c.exec_id === S.chatWith ? ' active' : '') + '" data-act="chat-with" data-id="' + c.exec_id + '"><span class="avatar">' + esc(initials(c.name)) + '</span>' +
+          '<span class="grow"><b>' + esc(c.name) + '</b><span class="small muted cp-last">' + (c.last ? (c.last_mine ? 'You: ' : '') + esc(c.last) : esc(c.area || 'No messages yet')) + '</span></span>' +
+          '<span class="cp-side"><span class="small muted">' + (c.last_at ? ago(c.last_at).replace(' ago', '') : '') + '</span>' + (c.unread ? '<span class="cp-count">' + c.unread + '</span>' : '') + '</span></button>';
+      }).join('') : '<div class="empty">No sales executives yet. Add one on Team → Sales executives.</div>';
+    }).catch(function (er) { var b = $('#chat-people'); if (b) b.innerHTML = '<div class="empty">' + esc(er.offline ? 'Needs internet.' : er.message) + '</div>'; });
+  }
+  function renderChatMain() {
+    var main = $('#chat-main'); if (!main) return;
+    var who = chatTarget();
+    var wrap = $('.chat'); if (wrap) wrap.classList.toggle('open', !!(isManager() && S.chatWith));
+    if (!who) { main.innerHTML = '<div class="empty chat-pick">Pick a sales executive to chat with.</div>'; return; }
+    var name = isExec() ? 'Manager' : ((execById(who) || {}).name || 'Sales executive');
+    S.chatMsgs = []; S.chatLast = 0;
+    main.innerHTML = '<div class="chat-head">' + (isManager() ? '<button class="btn icon-btn ghost chat-back" data-act="chat-back" aria-label="Back">‹</button>' : '') +
+      '<span class="avatar">' + (isExec() ? '👔' : esc(initials(name))) + '</span><div class="grow"><b>' + esc(name) + '</b><div class="small muted">' + (isExec() ? 'Ask anything: price, stock, a client' : 'Sales executive') + '</div></div></div>' +
+      '<div class="chat-msgs" id="chat-msgs"><div class="status-line"><span class="spinner"></span> Loading…</div></div>' +
+      '<div class="chat-attached hidden" id="chat-att"></div>' +
+      '<div class="chat-quick" id="chat-quick">' + (isExec() ? ['Is this in stock?', 'Can I give a better price?', 'Client wants to visit today', 'Done ✓'] : ['Good job 👍', 'Call me', 'OK, go ahead', 'Not this time']).map(function (t) { return '<button class="chip" data-act="chat-quick">' + esc(t) + '</button>'; }).join('') + '</div>' +
+      '<div class="chat-compose"><button class="btn icon-btn chat-clip" data-act="chat-attach" aria-label="Attach a client or sale" title="Attach a client or sale">📎</button>' +
+      '<textarea class="input" id="chat-in" rows="1" maxlength="1000" placeholder="Type a message"></textarea>' +
+      '<button class="btn gold chat-send" data-act="chat-send" aria-label="Send">➤</button></div>';
+    var ta = $('#chat-in');
+    ta.addEventListener('input', function () { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; });
+    ta.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 700) { e.preventDefault(); chatSend(); } });
+    S.chatAtt = null;
+    chatPoll(true);
+  }
+  function chatPoll(first) {
+    var who = chatTarget(); if (!who || S._chatBusy) return;
+    S._chatBusy = true;
+    api('chat', { query: (isManager() ? '&exec=' + who : '') + '&after=' + (S.chatLast || 0) }).then(function (d) {
+      S._chatBusy = false;
+      if (who !== chatTarget()) return;
+      var box = $('#chat-msgs'); if (!box) return;
+      if (first) box.innerHTML = '';
+      if (d.messages.length) {
+        var emp = box.querySelector('.chat-empty'); if (emp) emp.remove();
+        var near = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+        d.messages.forEach(function (m) { if (m.id > S.chatLast) { box.insertAdjacentHTML('beforeend', chatBubble(m, S.chatMsgs[S.chatMsgs.length - 1])); S.chatMsgs.push(m); S.chatLast = m.id; } });
+        if (first || near) box.scrollTop = box.scrollHeight;
+        if (isManager() && !first) loadChatList();
+      }
+      if (first && !S.chatMsgs.length) box.innerHTML = '<div class="chat-empty">' + (isExec() ? 'Send the manager a message. They see it right away.' : 'No messages yet. Say hello 👋') + '</div>';
+      setChatCount(d.unread);
+      if (isManager() && first) loadChatList();
+    }).catch(function () { S._chatBusy = false; });
+  }
+  function chatBubble(m, prev) {
+    var mine = m.from_id === S.user.id || (isManager() && m.from_manager);
+    var day = String(m.created_at).slice(0, 10), pday = prev ? String(prev.created_at).slice(0, 10) : '';
+    var sep = day !== pday ? '<div class="chat-day">' + (day === addDays(0) ? 'Today' : day === addDays(-1) ? 'Yesterday' : niceDate(m.created_at).split(',')[0]) + '</div>' : '';
+    var who = isManager() && m.from_manager && m.from_id !== S.user.id ? '<div class="chat-who">' + esc(m.from_name) + '</div>' : '';
+    var att = '';
+    if (m.customer) att += '<button class="chat-card" data-act="cl-open" data-id="' + m.customer.id + '">👤 <span class="grow"><b>' + esc(titleCase(m.customer.name || 'Client')) + '</b><span class="small muted">' + esc(m.customer.phone) + '</span></span>›</button>';
+    if (m.sale) att += '<button class="chat-card" data-act="s-open" data-id="' + m.sale.id + '">🧾 <span class="grow"><b>' + esc(m.sale.receipt_no || 'Sale') + '</b><span class="small muted">' + inr(m.sale.total) + (m.sale.customer_name ? ' · ' + esc(titleCase(m.sale.customer_name)) : '') + '</span></span>›</button>';
+    return sep + '<div class="bubble-row' + (mine ? ' mine' : '') + '"><div class="bubble">' + who + att + (m.body ? '<div class="b-text">' + esc(m.body).replace(/\n/g, '<br>') + '</div>' : '') +
+      '<div class="b-time">' + niceTime(m.created_at) + (mine ? (m.seen ? ' ✓✓' : ' ✓') : '') + '</div></div></div>';
+  }
+  function chatAttShow() {
+    var a = S.chatAtt, el = $('#chat-att'); if (!el) return;
+    el.classList.toggle('hidden', !a);
+    el.innerHTML = a ? '<span class="grow">' + (a.kind === 'client' ? '👤 ' : '🧾 ') + esc(a.label) + '</span><button class="btn sm ghost" data-act="chat-att-x" aria-label="Remove">✕</button>' : '';
+  }
+  function chatSend(text) {
+    var ta = $('#chat-in'), body = text != null ? text : (ta ? ta.value.trim() : ''), a = S.chatAtt, who = chatTarget();
+    if (!who || (!body && !a)) return;
+    var payload = { body: body, exec_id: isManager() ? who : 0, customer_id: a && a.kind === 'client' ? a.id : 0, sale_id: a && a.kind === 'sale' ? a.id : 0 };
+    if (text == null && ta) { ta.value = ''; ta.style.height = 'auto'; }
+    S.chatAtt = null; chatAttShow();
+    api('chat_send', { body: payload }).then(function () { chatPoll(); var b = $('#chat-msgs'); if (b) setTimeout(function () { b.scrollTop = b.scrollHeight; }, 400); })
+      .catch(function (er) { toast(er.offline ? 'Needs internet to send.' : er.message, true); if (ta && text == null) ta.value = body; });
+  }
+  function chatAttachModal(tab) {
+    tab = tab || 'client';
+    openModal('Attach to the message', '<div class="seg" style="margin-bottom:10px"><button class="' + (tab === 'client' ? 'active' : '') + '" data-act="chat-att-tab" data-t="client">👤 Client</button><button class="' + (tab === 'sale' ? 'active' : '') + '" data-act="chat-att-tab" data-t="sale">🧾 Sale</button></div>' +
+      (tab === 'client' ? '<label class="search" style="margin-bottom:8px">' + ICON.search + '<input class="input" id="att-q" type="search" placeholder="Name or mobile"></label>' : '') +
+      '<div id="att-list" class="att-list"><div class="status-line"><span class="spinner"></span> Loading…</div></div>');
+    var ex = isManager() ? chatTarget() : '';
+    var show = function (rows) {
+      var b = $('#att-list'); if (!b) return;
+      b.innerHTML = rows.length ? rows.join('') : '<div class="empty">Nothing found.</div>';
+    };
+    if (tab === 'client') {
+      var load = function () {
+        api('clients', { query: '&q=' + encodeURIComponent(($('#att-q') || {}).value || '') + '&exec=' + (ex || '') }).then(function (d) {
+          show(d.clients.slice(0, 40).map(function (c) { return '<button class="att-row" data-act="chat-att-pick" data-k="client" data-id="' + c.id + '" data-l="' + esc(titleCase(c.name || c.phone)) + '"><b>' + esc(titleCase(c.name || 'No name')) + '</b><span class="small muted">' + esc(c.phone || '') + (c.area ? ' · ' + esc(c.area) : '') + '</span></button>'; }));
+        }).catch(function (er) { show(['<div class="empty">' + esc(er.message) + '</div>']); });
+      };
+      load();
+      var t; $('#att-q').addEventListener('input', function () { clearTimeout(t); t = setTimeout(load, 250); });
+    } else {
+      api('sales', { query: '&from=' + addDays(-30) + '&to=' + addDays(0) + '&store=all' }).then(function (d) {
+        var list = (d.sales || []).filter(function (s) { return s.status === 'paid' && (!ex || s.exec_id === ex || s.user_id === ex); });
+        show(list.slice(0, 40).map(function (s) { return '<button class="att-row" data-act="chat-att-pick" data-k="sale" data-id="' + s.id + '" data-l="' + esc(s.receipt_no + ' · ' + inr(s.total)) + '"><b>' + esc(s.receipt_no) + ' <span class="num">' + inr(s.total) + '</span></b><span class="small muted">' + niceDate(s.created_at) + (s.customer_name ? ' · ' + esc(titleCase(s.customer_name)) : '') + '</span></button>'; }));
+      }).catch(function (er) { show(['<div class="empty">' + esc(er.message) + '</div>']); });
+    }
+  }
+  // ---- the owner's map: today's route line, check-in pins with notes, live position (free OpenStreetMap)
+  var leafletP = null;
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (leafletP) return leafletP;
+    leafletP = new Promise(function (ok, bad) {
+      var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'assets/leaflet/leaflet.css?v=1.9.4'; document.head.appendChild(l);
+      var s = document.createElement('script'); s.src = 'assets/leaflet/leaflet.js?v=1.9.4'; s.onload = ok; s.onerror = function () { leafletP = null; bad(new Error('Map could not load. Check the internet.')); }; document.head.appendChild(s);
+    });
+    return leafletP;
+  }
+  function routeMap(uid, day) {
+    day = day || addDays(0);
+    S._map = { uid: uid, day: day };
+    openModal('Route', '<div class="map-top"><button class="btn icon-btn" data-act="map-day" data-d="-1" aria-label="Day before">‹</button><b id="map-day" class="grow"></b><button class="btn icon-btn" data-act="map-day" data-d="1" aria-label="Next day">›</button></div>' +
+      '<div class="map-live" id="map-live"></div><div class="map-box" id="map-box"><div class="status-line"><span class="spinner"></span> Loading map…</div></div><div class="map-list" id="map-list"></div>');
+    $('.modal').classList.add('wide', 'map-modal');
+    loadMapDay();
+  }
+  function loadMapDay() {
+    var m = S._map; if (!m) return;
+    var lbl = $('#map-day'); if (lbl) lbl.textContent = m.day === addDays(0) ? 'Today' : m.day === addDays(-1) ? 'Yesterday' : niceDate(m.day + ' 00:00:00').split(',')[0];
+    Promise.all([loadLeaflet(), api('att_route', { query: '&user=' + m.uid + '&day=' + m.day })]).then(function (r) {
+      var d = r[1]; if (!$('#map-box') || S._map !== m) return;
+      var h2 = $('.modal-head h2'); if (h2) h2.textContent = d.name;
+      var live = $('#map-live');
+      live.innerHTML = d.now ? (d.now.live && m.day === addDays(0) ? '<span class="dot-live"></span> <b>Working now</b> · last seen ' + niceTime(d.now.at) + ' · <a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + d.now.lat + ',' + d.now.lng + '">Open in Google Maps</a>' :
+        'Last seen ' + niceTime(d.now.at)) : '<span class="muted">No location saved this day. Location is saved only while punched in with the app open.</span>';
+      var box = $('#map-box'); box.innerHTML = '';
+      if (m.lmap) { m.lmap.remove(); m.lmap = null; }
+      var map = m.lmap = L.map(box, { zoomControl: true, attributionControl: true });
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+      var pts = d.route.map(function (p) { return [p[0], p[1]]; }), all = pts.slice();
+      if (pts.length > 1) L.polyline(pts, { color: '#b48a2f', weight: 5, opacity: .9, lineJoin: 'round' }).addTo(map);
+      var n = 0, items = [];
+      d.pins.sort(function (a, b) { return a.time < b.time ? -1 : 1; }).forEach(function (p) {
+        var cls = p.kind === 'visit' ? 'pin-visit' : p.kind === 'in' ? 'pin-in' : 'pin-out';
+        var label = p.kind === 'visit' ? String(++n) : p.kind === 'in' ? 'IN' : 'OUT';
+        var mk = L.marker([p.lat, p.lng], { icon: L.divIcon({ className: 'pin ' + cls, html: '<span>' + label + '</span>', iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14] }) }).addTo(map);
+        var ttl = p.kind === 'visit' ? titleCase(p.title) : p.title; p.ttl = ttl;
+        mk.bindPopup('<b>' + esc(p.time) + ' · ' + esc(ttl) + '</b>' + (p.note ? '<div>' + esc(p.note) + '</div>' : ''));
+        all.push([p.lat, p.lng]);
+        items.push({ p: p, label: label, cls: cls, mk: mk });
+      });
+      if (d.now) {
+        L.marker([d.now.lat, d.now.lng], { icon: L.divIcon({ className: 'pin-now' + (d.now.live ? ' live' : ''), html: '<i></i>', iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(map)
+          .bindPopup('<b>' + (d.now.live ? 'Now' : 'Last seen') + ' · ' + niceTime(d.now.at) + '</b>');
+        all.push([d.now.lat, d.now.lng]);
+      }
+      if (all.length) map.fitBounds(all, { padding: [30, 30], maxZoom: 16 }); else map.setView([10.0159, 76.3419], 12);
+      m.items = items;
+      var km = 0; for (var k = 1; k < pts.length; k++) { var dy = (pts[k][0] - pts[k - 1][0]) * 111.32, dx = (pts[k][1] - pts[k - 1][1]) * 111.32 * Math.cos(pts[k][0] * Math.PI / 180); km += Math.sqrt(dx * dx + dy * dy); }
+      live.insertAdjacentHTML('beforeend', '<div class="small muted" style="margin-top:3px">' + n + ' visit' + (n === 1 ? '' : 's') + (pts.length > 1 ? ' · about ' + km.toFixed(1) + ' km' : '') + (d.route.length ? ' · ' + d.route[0][2] + ' to ' + d.route[d.route.length - 1][2] : '') + '</div>');
+      var nx = $('[data-act=map-day][data-d="1"]'); if (nx) nx.disabled = m.day >= addDays(0);
+      $('#map-list').innerHTML = items.length ? items.map(function (it, i) {
+        return '<button class="map-item" data-act="map-pin" data-i="' + i + '"><span class="pin ' + it.cls + ' sm"><span>' + it.label + '</span></span><span class="grow"><b>' + esc(it.p.time) + ' · ' + esc(it.p.ttl) + '</b>' + (it.p.note ? '<span class="small muted">' + esc(it.p.note) + '</span>' : '') + '</span></button>';
+      }).join('') : '<p class="small muted">No check-ins this day.</p>';
+      clearTimeout(m.timer);
+      if (d.now && d.now.live && m.day === addDays(0)) m.timer = setTimeout(function () { if (S._map === m && $('#map-box')) loadMapDay(); }, 60000);
+    }).catch(function (er) { var b = $('#map-box'); if (b) b.innerHTML = '<div class="empty">' + esc(er.offline ? 'Needs internet.' : er.message) + '</div>'; });
+  }
+  // ================= Field tools: attendance, check-in, leads, quotations, money owed, payouts, evening summary
+  function hm(secs) { var m = Math.max(0, Math.round((secs || 0) / 60)); return Math.floor(m / 60) + ' h ' + (m % 60 < 10 ? '0' : '') + (m % 60) + ' m'; }
+  function b64u(buf) { var s = '', b = new Uint8Array(buf); for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function unb64u(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; var r = atob(s), a = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) a[i] = r.charCodeAt(i); return a.buffer; }
+  function getPos(ms) {
+    return new Promise(function (ok) {
+      if (!navigator.geolocation) { ok(null); return; }
+      var done = false, t = setTimeout(function () { if (!done) { done = true; ok(null); } }, ms || 8000);
+      navigator.geolocation.getCurrentPosition(function (p) { if (done) return; done = true; clearTimeout(t); ok({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }); },
+        function () { if (done) return; done = true; clearTimeout(t); ok(null); }, { enableHighAccuracy: true, timeout: ms || 8000, maximumAge: 60000 });
+    });
+  }
+  var DAYN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  function hoursText(h) { if (!h || !h.start) return 'No fixed hours'; var ds = String(h.days || '').split(',').filter(Boolean).map(Number); return h.start + '–' + h.end + (ds.length && ds.length < 7 ? ' · ' + (ds.length === 6 && ds.indexOf(7) < 0 ? 'Mon–Sat' : ds.map(function (d) { return DAYN[d - 1]; }).join(' ')) : ''); }
+
+  // ---- attendance: the executive's punch card
+  function loadAtt() {
+    if (!isExec() || !S.online) return Promise.resolve();
+    return api('att_status').then(function (d) { S.att = d; S.attAt = Date.now(); renderAttCard(); startTracking(); }).catch(function () { /* offline */ });
+  }
+  function renderAttCard() {
+    var el = $('#att-card'), a = S.att; if (!el || !a) return;
+    var open = a.open, mins = open ? hm(open.secs + (Date.now() - (S.attAt || Date.now())) / 1000) : '';
+    el.innerHTML = '<div class="att-card' + (open ? ' on' : '') + '"><div class="att-main"><div class="grow">' +
+      (open ? '<b class="att-big">🟢 Working · ' + mins + '</b><div class="small">Since ' + niceTime(open.in_at) + ' · ' + (open.track ? '📍 Location on, every ' + a.hours.track_every + ' min while this app is open' : 'Location off') + '</div>' :
+        '<b class="att-big">' + (a.hours.workday || !a.hours.start ? 'Not punched in' : 'Day off today') + '</b><div class="small">Work hours: ' + esc(hoursText(a.hours)) + '</div>') +
+      '</div><button class="btn big ' + (open ? 'danger' : 'ok-btn') + ' att-btn" data-act="punch" data-d="' + (open ? 'out' : 'in') + '">' + (open ? 'Punch out' : '👆 Punch in') + '</button></div>' +
+      '<div class="att-stats"><span><b>' + hm(a.today.secs) + '</b>Today</span><span><b>' + hm(a.week.secs) + '</b>This week</span><span><b>' + hm(a.month.secs) + '</b>This month</span>' +
+      '<span' + (a.month.late ? ' class="low-text"' : '') + '><b>' + a.month.late + '</b>Late</span><span' + (a.month.early ? ' class="low-text"' : '') + '><b>' + a.month.early + '</b>Left early</span></div>' + attExtrasRow(a) + '</div>';
+  }
+  setInterval(function () { if (S.view === 'me' && S.att && S.att.open) renderAttCard(); }, 60000);
+  function bioAvailable() {
+    if (!window.PublicKeyCredential || !PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) return Promise.resolve(false);
+    return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(function () { return false; });
+  }
+  function punch(dir) {
+    var a = S.att || { hours: {} };
+    var go = function (track) {
+      openModal(dir === 'in' ? 'Punch in' : 'Punch out', '<div class="status-line"><span class="spinner"></span> Getting your location…</div>');
+      getPos(8000).then(function (pos) {
+        S._punch = { dir: dir, track: track, pos: pos };
+        return bioAvailable();
+      }).then(function (bio) {
+        if (bio) fingerPunch(); else selfiePunch(false);
+      });
+    };
+    if (dir === 'in' && a.hours.track_every > 0 && !LS.get('fx_track_ok_' + S.user.id, false)) {
+      openModal('Location during work', '<p style="margin-top:0">While you are <b>punched in</b> and this app is <b>open</b>, your location is saved every <b>' + a.hours.track_every + ' minutes</b>, so the owner sees the day’s route and your visits.</p>' +
+        '<p class="small muted">It stops when you punch out or close the app. Nothing is saved on days off or after work.</p>' +
+        '<div class="modal-foot"><button class="btn" data-act="punch-notrack">Without location</button><button class="btn gold big" data-act="punch-track">I agree, punch in</button></div>');
+      S._punchGo = go;
+      return;
+    }
+    go(a.hours.track_every > 0 && LS.get('fx_track_ok_' + S.user.id, false));
+  }
+  function punchSend(body) {
+    var p = S._punch || {};
+    body.dir = p.dir; body.track = p.track ? 1 : 0;
+    if (p.pos) { body.lat = p.pos.lat; body.lng = p.pos.lng; }
+    return api('att_punch', { body: body }).then(function (d) {
+      S.att = d; S.attAt = Date.now(); S._forceReg = false; closeModal(); renderAttCard(); startTracking(); if (S.view === 'me') loadMyField(S.user.id, true);
+      toast(p.dir === 'in' ? '🟢 Punched in at ' + niceTime(d.open.in_at) + '. Have a good day!' : '👋 Punched out. Today: ' + hm(d.today.secs) + '.');
+    });
+  }
+  function fingerPunch() {
+    var a = S.att || {};
+    setModalBody('<div class="att-ask"><div class="att-ic">👆</div><b>Use your fingerprint or face</b><p class="small muted">Your phone checks it. The app never sees your fingerprint or face.</p></div><div class="err m-err hidden"></div>' +
+      '<div class="modal-foot"><button class="btn" data-act="punch-selfie">Use a selfie instead</button><button class="btn gold big" data-act="punch-finger">👆 ' + (a.passkey ? 'Check now' : 'Set up and check') + '</button></div>');
+  }
+  function fingerGo() {
+    var reg = S.att && S.att.passkey && !S._forceReg ? Promise.resolve() : api('att_pk_options', { query: '&mode=register' }).then(function (o) {
+      return navigator.credentials.create({ publicKey: { challenge: unb64u(o.challenge), rp: o.rp, user: { id: unb64u(o.user.id), name: o.user.name, displayName: o.user.displayName },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], timeout: 60000, attestation: 'none',
+        excludeCredentials: o.exclude.map(function (id) { return { type: 'public-key', id: unb64u(id) }; }),
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' } } });
+    }).then(function (cr) {
+      return api('att_pk_register', { body: { client_data: b64u(cr.response.clientDataJSON), attestation: b64u(cr.response.attestationObject) } }).then(function () { if (S.att) S.att.passkey = true; });
+    });
+    reg.then(function () { return api('att_pk_options', { query: '&mode=auth' }); }).then(function (o) {
+      return navigator.credentials.get({ publicKey: { challenge: unb64u(o.challenge), rpId: o.rp_id, timeout: 60000, userVerification: 'required',
+        allowCredentials: o.allow.map(function (id) { return { type: 'public-key', id: unb64u(id), transports: ['internal'] }; }) } });
+    }).then(function (as) {
+      return punchSend({ how: 'finger', cred_id: b64u(as.rawId), client_data: b64u(as.response.clientDataJSON), auth_data: b64u(as.response.authenticatorData), signature: b64u(as.response.signature) });
+    }).catch(function (er) {
+      modalErr(er && er.name === 'NotAllowedError' ? 'Not confirmed. Try again, or use a selfie.' : (er && er.message) || 'Fingerprint did not work. Use a selfie.');
+      if (S.att && S.att.passkey && !S._forceReg && !$('[data-act=punch-reg]')) { var f = $('.modal-foot'); if (f) f.insertAdjacentHTML('beforebegin', '<button class="btn block" data-act="punch-reg" style="margin-bottom:8px">New phone? Set up fingerprint on this phone</button>'); }
+    });
+  }
+  function selfiePunch(fromFinger) {
+    setModalBody('<div class="att-ask"><div class="att-ic">🤳</div><b>Take a selfie</b><p class="small muted">' + (fromFinger ? '' : 'This phone has no fingerprint or face unlock for the app. ') + 'The owner sees it with your punch time.</p></div>' +
+      '<img id="selfie-prev" class="selfie-prev hidden" alt=""><div class="err m-err hidden"></div>' +
+      '<label class="btn block big selfie-take">📷 Open camera<input type="file" id="selfie-in" accept="image/*" capture="user" hidden></label>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="punch-send-selfie" disabled id="selfie-go">' + (S._punch && S._punch.dir === 'out' ? 'Punch out' : 'Punch in') + '</button></div>');
+    $('#selfie-in').addEventListener('change', function (e) {
+      var f = e.target.files && e.target.files[0]; if (!f) return;
+      var img = new Image(), url = URL.createObjectURL(f);
+      img.onload = function () {
+        var w = 480, h = Math.round(img.height * w / img.width), cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h); URL.revokeObjectURL(url);
+        S._selfie = cv.toDataURL('image/jpeg', 0.7);
+        var pv = $('#selfie-prev'); pv.src = S._selfie; pv.classList.remove('hidden'); $('#selfie-go').disabled = false;
+      };
+      img.src = url;
+    });
+  }
+  // Location while punched in, only while the app is open and visible.
+  function startTracking() {
+    clearInterval(S._trk); S._trk = null;
+    var a = S.att; if (!a || !a.open || !a.open.track || !(a.hours.track_every > 0)) return;
+    var tick = function () {
+      if (document.hidden || !S.att || !S.att.open) return;
+      getPos(15000).then(function (p) { if (p) api('att_ping', { body: p }).catch(function () { /* offline */ }); });
+    };
+    S._trk = setInterval(tick, a.hours.track_every * 60000);
+    tick();
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.att && S.att.open && S.att.open.track) getPos(15000).then(function (p) { if (p) api('att_ping', { body: p }).catch(function () {}); }); });
+
+  // ---- attendance: the owner's Team → Attendance tab
+  function loadAttTeam() {
+    var el = $('#team-body'); if (!el) return;
+    api('att_team').then(function (d) {
+      if (!$('#team-body')) return;
+      $('#team-body').innerHTML = '<div id="att-approve"></div><p class="muted" style="margin-top:0">Executives punch in and out with their phone’s fingerprint or face (or a selfie). Location is saved only while they are punched in with the app open.</p>' +
+        (d.team.length ? '<div class="people">' + d.team.map(function (a) {
+          var o = a.open;
+          return '<div class="person att-person"><div class="row"><span class="avatar lg">' + esc(initials(a.name)) + '</span><div class="grow"><b>' + esc(a.name) + '</b><div class="small ' + (o ? 'ok-text' : 'muted') + '">' +
+            (o ? '🟢 In since ' + niceTime(o.in_at) + ' · ' + (o.how === 'finger' ? '👆 fingerprint / face' : '🤳 selfie') + (o.track ? '' : ' · location off') : (a.leave && a.leave.today ? '🌴 On leave today' : a.today.secs ? '⚪ Out · worked ' + hm(a.today.secs) + ' today' : (a.hours.workday ? '⚪ Not in yet' : '⚪ Day off'))) +
+            '</div><div class="small muted">Hours: ' + esc(hoursText(a.hours)) + (a.leave && a.leave.month ? ' · 🌴 ' + a.leave.month + ' leave day' + (a.leave.month === 1 ? '' : 's') + ' this month' : '') + '</div></div></div>' +
+            '<div class="att-stats"><span><b>' + hm(a.today.secs) + '</b>Today</span><span><b>' + hm(a.week.secs) + '</b>Week</span><span><b>' + hm(a.month.secs) + '</b>Month</span>' +
+            '<span' + (a.month.late ? ' class="low-text"' : '') + '><b>' + a.month.late + '</b>Late</span><span' + (a.month.early ? ' class="low-text"' : '') + '><b>' + a.month.early + '</b>Early</span></div>' +
+            '<div class="row" style="margin-top:10px;justify-content:flex-end;flex-wrap:wrap"><button class="btn sm gold" data-act="route-open" data-id="' + a.user_id + '">📍 Map</button><button class="btn sm" data-act="att-days" data-id="' + a.user_id + '">Punches</button><button class="btn sm" data-act="att-hours" data-id="' + a.user_id + '">Set hours</button></div></div>';
+        }).join('') + '</div>' : '<div class="empty">No sales executives yet.</div>');
+      S._attTeam = d.team;
+      loadApprovals();
+    }).catch(function (e) { if ($('#team-body')) $('#team-body').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+  function attDaysModal(uid) {
+    openModal('Punches', '<div class="status-line"><span class="spinner"></span> Loading…</div>');
+    api('att_days', { query: '&user=' + uid }).then(function (d) {
+      $('.modal-head h2').textContent = d.name + ' · punches';
+      setModalBody((d.punches.length ? d.punches.map(function (p) {
+        var secs = ((p.out_at ? new Date(p.out_at.replace(' ', 'T')) : new Date()) - new Date(p.in_at.replace(' ', 'T'))) / 1000;
+        var late = d.hours.start && niceTime(p.in_at) > d.hours.start, early = d.hours.end && p.out_at && niceTime(p.out_at) < d.hours.end;
+        return '<div class="list-row"><span><b>' + esc(niceDate(p.day + ' 00:00:00').split(',')[0]) + '</b><div class="small muted">' + niceTime(p.in_at) + (late ? ' <b class="late-mark">late</b>' : '') + ' → ' + (p.out_at ? niceTime(p.out_at) + (early ? ' <b class="late-mark">early</b>' : '') : 'still in') +
+          ' · ' + (p.in_how === 'finger' ? '👆' : '🤳') + '</div></span><span class="row"><b class="num">' + hm(secs) + '</b>' + (p.photo ? '<button class="btn sm" data-act="att-photo" data-id="' + p.id + '">Selfie</button>' : '') + '</span></div>';
+      }).join('') : '<p class="muted">No punches in the last month.</p>') + (Object.keys(d.leave_days || {}).length ? '<h3 class="set-h">Leave</h3>' + Object.keys(d.leave_days).sort().reverse().map(function (k) { return '<div class="list-row"><span><b>' + esc(dayShort(k)) + '</b></span><span>🌴 ' + esc(LEAVE_KIND[d.leave_days[k]] || 'Leave') + '</span></div>'; }).join('') : ''));
+    }).catch(function (e) { setModalBody('<p class="err">' + esc(e.message) + '</p>'); });
+  }
+  function attHoursModal(uid) {
+    var a = (S._attTeam || []).filter(function (x) { return x.user_id === uid; })[0] || { hours: { start: '', end: '', days: '1,2,3,4,5,6', track_every: 5 }, name: '' };
+    var h = a.hours, ds = String(h.days || '').split(',');
+    openModal('Working hours · ' + a.name, '<div class="err m-err hidden"></div><div class="grid2"><label class="field"><span>Start</span><input class="input" type="time" id="wh-s" value="' + esc(h.start || '09:30') + '"></label>' +
+      '<label class="field"><span>End</span><input class="input" type="time" id="wh-e" value="' + esc(h.end || '18:30') + '"></label></div>' +
+      '<div class="field"><span>Working days</span><div class="chips wrap">' + DAYN.map(function (n, i) { return '<button class="chip' + (ds.indexOf(String(i + 1)) >= 0 ? ' active' : '') + '" data-act="wh-day" data-v="' + (i + 1) + '">' + n + '</button>'; }).join('') + '</div></div>' +
+      '<label class="field"><span>Save location while punched in</span><select class="input" id="wh-t">' + [[0, 'Off'], [2, 'Every 2 minutes'], [5, 'Every 5 minutes'], [10, 'Every 10 minutes'], [15, 'Every 15 minutes']].map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === h.track_every ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>' +
+      '<p class="small muted">Arriving more than 10 minutes after start counts as late. Punching out before the end counts as leaving early.</p>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="wh-save" data-id="' + uid + '">Save</button></div>');
+  }
+
+  // ---- visit check-in
+  var VISIT_NOTES = ['Showed new range', 'Gave samples', 'Will buy later', 'Collected payment', 'Took an order', 'Not available'];
+  function checkinModal(pre) {
+    S._ci = pre || null;
+    openModal('📍 Check in', '<div class="err m-err hidden"></div><div id="ci-who"></div>' +
+      '<label class="field"><span>Note</span><textarea class="input" id="ci-note" rows="2" maxlength="300" placeholder="What happened? e.g. Liked Oud Royale, call on Friday"></textarea></label>' +
+      '<div class="chips wrap" style="margin:-4px 0 12px">' + VISIT_NOTES.map(function (t) { return '<button class="chip" data-act="ci-tag">' + esc(t) + '</button>'; }).join('') + '</div>' +
+      '<p class="small muted">Your location and the time are saved with the check-in.</p>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="ci-save">📍 Check in now</button></div>');
+    ciWho();
+  }
+  function ciWho() {
+    var w = $('#ci-who'); if (!w) return;
+    var p = S._ci;
+    if (p) { w.innerHTML = '<div class="ci-picked"><span class="grow"><b>' + esc(titleCase(p.name)) + '</b><span class="small muted">' + esc(p.sub || (p.lead_id ? 'Lead' : 'Client')) + '</span></span><button class="btn sm ghost" data-act="ci-change">Change</button></div>'; return; }
+    w.innerHTML = '<label class="search" style="margin-bottom:6px">' + ICON.search + '<input class="input" id="ci-q" type="search" placeholder="Client or lead name, or a new name"></label><div id="ci-list" class="att-list" style="max-height:30vh"></div>';
+    var load = function () {
+      var q = $('#ci-q') ? $('#ci-q').value.trim() : '';
+      Promise.all([api('clients', { query: '&q=' + encodeURIComponent(q) }), api('f_leads', { query: '&status=all&q=' + encodeURIComponent(q) })]).then(function (r) {
+        var l = $('#ci-list'); if (!l) return;
+        var rows = r[0].clients.slice(0, 12).map(function (c) { return '<button class="att-row" data-act="ci-pick" data-k="c" data-id="' + c.id + '" data-n="' + esc(c.name || c.phone) + '" data-s="' + esc((c.area || '') + (c.phone ? ' · ' + c.phone : '')) + '"><b>' + esc(titleCase(c.name || c.phone)) + '</b><span class="small muted">Client' + (c.area ? ' · ' + esc(c.area) : '') + '</span></button>'; })
+          .concat(r[1].leads.filter(function (x) { return x.status !== 'won'; }).slice(0, 8).map(function (x) { return '<button class="att-row" data-act="ci-pick" data-k="l" data-id="' + x.id + '" data-n="' + esc(x.name || x.phone) + '" data-s="Lead · ' + esc(x.area) + '"><b>' + esc(titleCase(x.name || x.phone)) + '</b><span class="small muted">Lead · ' + esc(x.area || x.status) + '</span></button>'; }));
+        if (q) rows.push('<button class="att-row" data-act="ci-pick" data-k="n" data-n="' + esc(q) + '"><b>➕ ' + esc(q) + '</b><span class="small muted">Someone new</span></button>');
+        l.innerHTML = rows.join('') || '<div class="small muted" style="padding:8px">Type a name.</div>';
+      }).catch(function () {});
+    };
+    var t; $('#ci-q').addEventListener('input', function () { clearTimeout(t); t = setTimeout(load, 250); });
+    load();
+  }
+
+  // ---- leads
+  var LEAD_ST = [['new', 'New'], ['talking', 'Talking'], ['won', 'Won'], ['lost', 'Lost']];
+  function leadsHead() {
+    return '<div class="page-head" style="margin-top:-4px"><div class="seg">' + LEAD_ST.map(function (x) { return '<button data-act="lead-tab" data-t="' + x[0] + '" class="' + ((S.leadTab || 'new') === x[0] ? 'active' : '') + '">' + x[1] + ' <span class="cnt" data-lc="' + x[0] + '"></span></button>'; }).join('') + '</div>' +
+      '<label class="search grow">' + ICON.search + '<input class="input" id="ld-q" type="search" placeholder="Search leads" value="' + esc(S.leadQ || '') + '"></label><button class="btn gold" data-act="lead-new">+ New lead</button></div>';
+  }
+  function loadLeads(el) {
+    api('f_leads', { query: '&status=' + (S.leadTab || 'new') + '&q=' + encodeURIComponent(S.leadQ || '') }).then(function (d) {
+      if (!el()) return;
+      LEAD_ST.forEach(function (x) { var c = $('[data-lc="' + x[0] + '"]'); if (c) c.textContent = d.counts[x[0]] || ''; });
+      S._leads = d.leads;
+      el().innerHTML = d.leads.length ? '<div class="calls">' + d.leads.map(leadCard).join('') + '</div>' :
+        '<div class="empty"><div class="big">' + ({ new: 'No new leads', talking: 'Nobody in talks', won: 'No leads won yet', lost: 'No lost leads' })[S.leadTab || 'new'] + '</div>' + ((S.leadTab || 'new') === 'new' ? 'Met someone who may buy? Tap <b>+ New lead</b>.' : '') + '</div>';
+    }).catch(function (e) { if (el()) el().innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+  function leadCard(l) {
+    var mv = l.status === 'new' ? [['talking', '💬 Talking'], ['won', '✓ Won'], ['lost', 'Lost']] : l.status === 'talking' ? [['won', '✓ Won'], ['lost', 'Lost']] : l.status === 'lost' ? [['new', 'Back to New']] : [];
+    return '<div class="call-card lead-card"><div class="row"><button class="link-plain grow" data-act="lead-edit" data-id="' + l.id + '"><b>' + esc(titleCase(l.name || l.phone)) + '</b> <span class="badge ' + (l.status === 'won' ? 'ok' : l.status === 'lost' ? 'off' : 'low') + '">' + esc(LEAD_ST.filter(function (x) { return x[0] === l.status; })[0][1]) + '</span>' +
+      '<div class="small muted">' + esc([l.phone, l.area, l.source].filter(Boolean).join(' · ')) + (isManager() && l.exec_name ? ' · 🧑‍💼 ' + esc(l.exec_name) : '') + ' · ' + esc(ago(l.updated_at)) + '</div></button></div>' +
+      (l.note ? '<div class="call-why">' + esc(l.note) + '</div>' : '') +
+      '<div class="call-btns">' + (l.phone ? '<a class="btn gold" href="' + esc(telLink(l.phone)) + '">📞 Call</a><a class="btn" target="_blank" rel="noopener" href="' + esc(waLink(l.phone)) + '">WhatsApp</a>' : '') + '<button class="btn" data-act="lead-checkin" data-id="' + l.id + '">📍 Check in</button></div>' +
+      (mv.length ? '<div class="call-btns">' + mv.map(function (m) { return '<button class="btn' + (m[0] === 'won' ? ' ok-btn' : m[0] === 'lost' ? ' ghost' : '') + '" data-act="lead-move" data-id="' + l.id + '" data-s="' + m[0] + '">' + m[1] + '</button>'; }).join('') + '</div>' :
+        l.customer_id ? '<div class="call-btns"><button class="btn" data-act="cl-open" data-id="' + l.customer_id + '">Open client ›</button></div>' : '') + '</div>';
+  }
+  function leadModal(l) {
+    l = l || { id: 0, name: '', phone: '', area: '', source: '', note: '', exec_id: isExec() ? S.user.id : null };
+    var sp = splitPhone(l.phone || '');
+    openModal(l.id ? 'Lead' : 'New lead', '<div class="err m-err hidden"></div><form id="ld-form"><label class="field"><span>Name</span><input class="input cap" name="name" value="' + esc(l.name) + '"' + (l.id ? '' : ' autofocus') + '></label>' +
+      '<label class="field"><span>Mobile</span><div class="phone-row"><select class="input cc" name="cc">' + ccOptions(sp.iso) + '</select><input class="input" name="phone" type="tel" inputmode="tel" value="' + esc(sp.num) + '"></div></label>' +
+      '<div class="grid2"><label class="field"><span>Area</span><input class="input" name="area" value="' + esc(l.area) + '" placeholder="e.g. Kakkanad"></label>' +
+      '<label class="field"><span>Where from</span><input class="input" name="source" list="ld-src" value="' + esc(l.source) + '" placeholder="e.g. Walk-in"><datalist id="ld-src"><option value="Walk-in"><option value="Friend"><option value="Instagram"><option value="Event"><option value="Office visit"></datalist></label></div>' +
+      (isManager() ? '<label class="field"><span>Sales executive</span><select class="input" name="exec_id"><option value="0">Nobody</option>' + (S.execs || []).map(function (x) { return '<option value="' + x.id + '"' + (l.exec_id === x.id ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') + '</select></label>' : '') +
+      '<label class="field"><span>Note</span><textarea class="input" name="note" rows="2" maxlength="500" placeholder="What do they want?">' + esc(l.note) + '</textarea></label>' +
+      '<div class="modal-foot"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn gold big" type="submit">Save lead</button></div></form>');
+    $('#ld-form').addEventListener('submit', function (e) {
+      e.preventDefault(); var f = e.target;
+      var body = { id: l.id, name: titleCase(f.name.value), phone: f.phone.value.trim() ? joinPhone(f.cc.value, f.phone.value) : '', area: f.area.value.trim(), source: f.source.value.trim(), note: f.note.value.trim() };
+      if (f.exec_id) body.exec_id = parseInt(f.exec_id.value, 10);
+      api('f_lead_save', { body: body }).then(function () { closeModal(); toast('Lead saved.'); if (S.view === 'clients') loadClients(); }).catch(function (er) { modalErr(er.message); });
+    });
+  }
+
+  // ---- quotations
+  function quoteMake() {
+    if (!S.customer || !S.customer.phone) { toast('Add the customer first, so you can send them the quotation.'); customerModal(); return; }
+    openModal('Make a quotation', '<div class="err m-err hidden"></div><p style="margin-top:0">For <b>' + esc(titleCase(S.customer.name || S.customer.phone)) + '</b> · <b class="num">' + inr(cartTotals().total) + '</b></p>' +
+      '<div class="field"><span>Price valid for</span><div class="chips wrap">' + [[3, '3 days'], [7, '1 week'], [15, '15 days'], [30, '1 month']].map(function (x) { return '<button class="chip' + (x[0] === 7 ? ' active' : '') + '" data-act="qv-days" data-v="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div></div>' +
+      '<label class="field"><span>Note on the quotation (optional)</span><input class="input" id="qv-note" maxlength="300" placeholder="e.g. Free gift wrapping"></label>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="qv-save">📄 Save quotation</button></div>');
+    S._qDays = 7;
+  }
+  function quoteSave() {
+    var t = cartTotals(), c = S.customer;
+    var body = { store_id: curStoreId(), customer: { name: c.name, phone: c.phone }, exec_id: isExec() ? S.user.id : (S.exec || 0), valid_days: S._qDays || 7, note: $('#qv-note').value.trim(),
+      items: cartLines().map(function (l) { return { product_id: l.product_id > 0 ? l.product_id : 0, name: l.name, qty: l.qty, price: l.price }; }),
+      subtotal: t.subtotal, discount: (t.discount || 0) + (t.coupon || 0), vat: t.vat, total: t.total };
+    api('f_quote_save', { body: body }).then(function (d) {
+      S.cart = []; S.discount = null; S.customer = null; S.coupon = null; S.exec = null; S.quoteId = null;
+      if (S.view === 'sell') { updateTileCounts(); renderCart(); }
+      quoteModal(d.quote, true);
+    }).catch(function (er) { modalErr(er.message); });
+  }
+  function quoteText(q) {
+    return 'Hello ' + titleCase(q.name || '') + ', here is your quotation ' + q.quote_no + ' from ' + (S.settings.store_name || 'FOMAXO') + ':\n' +
+      q.items.map(function (i) { return '• ' + shortName(i.name) + (i.variant ? ' ' + i.variant : '') + ' × ' + i.qty + ' = ' + inr(i.price * i.qty); }).join('\n') +
+      (q.discount ? '\nDiscount: −' + inr(q.discount) : '') + '\n*Total: ' + inr(q.total) + '*\nValid until ' + niceDate(q.valid_until + ' 00:00:00').split(',')[0] + '.' + (q.note ? '\n' + q.note : '') +
+      (q.url ? '\n\nOpen or download your quotation (PDF):\n' + q.url : '') + '\nReply here to confirm. Thank you!';
+  }
+  function quoteModal(q, fresh) {
+    S._quote = q;
+    var st = q.status, stTxt = { open: 'Open', sold: 'Sold', lost: 'Lost', expired: 'Expired' }[st] || st;
+    openModal('Quotation ' + q.quote_no, (fresh ? '<div class="note ok-note">✓ Quotation saved. Send it to the customer now.</div>' : '') +
+      '<div class="q-head"><div class="grow"><b>' + esc(titleCase(q.name || '')) + '</b><div class="small muted">' + esc(q.phone || '') + ' · valid until ' + esc(niceDate(q.valid_until + ' 00:00:00').split(',')[0]) + (q.exec_name ? ' · ' + esc(q.exec_name) : '') + '</div></div><span class="badge ' + (st === 'sold' ? 'ok' : st === 'open' ? 'low' : 'off') + '">' + stTxt + '</span></div>' +
+      '<div class="q-btns">' + (q.phone ? '<a class="btn gold big" target="_blank" rel="noopener" href="' + esc(waLink(q.phone, quoteText(q))) + '">📤 Send on WhatsApp</a>' : '') +
+      (q.url ? '<button class="btn" data-act="q-pdf">⬇ Download PDF</button><button class="btn" data-act="q-copy">🔗 Copy link</button>' : '') + '<button class="btn" data-act="q-print">🖨 Print (receipt printer)</button></div>' +
+      (q.url && S.online ? '<div class="rframe-wrap"><iframe class="rframe" id="qframe" src="' + esc('quote.php?t=' + encodeURIComponent(q.token) + '&embed=1&theme=' + (isDark() ? 'dark' : 'light')) + '" title="Quotation"></iframe></div>' : '<div class="q-items">' + q.items.map(function (i) { return '<div class="list-row"><span>' + esc(shortName(i.name)) + ' <span class="muted">' + esc(i.variant || '') + '</span> × ' + i.qty + '</span><span class="num">' + (i.list ? '<s class="muted">' + money(i.list * i.qty) + '</s> ' : '') + money(i.price * i.qty) + '</span></div>'; }).join('') +
+      (q.discount ? '<div class="list-row"><span>Discount</span><span class="num">−' + money(q.discount) + '</span></div>' : '') + '<div class="list-row"><b>Total</b><b class="num">' + inr(q.total) + '</b></div></div>') +
+      (q.note && !q.url ? '<p class="small muted">' + esc(q.note) + '</p>' : '') +
+      (st === 'sold' ? '<p>Sold as <b>' + esc(q.receipt_no) + '</b>.</p>' : '') +
+      (st === 'open' || st === 'expired' ? '<div class="modal-foot"><button class="btn ghost" data-act="q-lost">Mark lost</button><button class="btn ok-btn big" data-act="q-sell">🛍 Turn into sale</button></div>' : st === 'lost' ? '<div class="modal-foot"><button class="btn" data-act="q-reopen">Open again</button></div>' : ''), { wide: true });
+    var fr = $('#qframe');
+    if (fr) {
+      var fit = function () { try { var d = fr.contentDocument, sh = d && d.querySelector('.sheet'); if (sh) fr.style.height = Math.ceil(sh.getBoundingClientRect().bottom + d.defaultView.scrollY + 6) + 'px'; } catch (e) { /* ignore */ } };
+      fr.addEventListener('load', function () { fit(); setTimeout(fit, 400); setTimeout(fit, 1200); });
+    }
+  }
+  function quoteSell(q) {
+    S.cart = q.items.map(function (i) {
+      if (i.product_id > 0 && productById(i.product_id)) { var p = productById(i.product_id); return { product_id: i.product_id, qty: i.qty, deal: i.price !== p.price ? i.price : null, dealSrc: i.price !== p.price ? 'quote' : null }; }
+      return { product_id: -(Date.now() % 1e9) - Math.floor(Math.random() * 1000), name: i.name, variant: '', price: i.price, qty: i.qty };
+    });
+    S.customer = { phone: q.phone, name: q.name, email: '', tier: null, prices: null, exec_id: q.exec_id };
+    if (!isExec() && q.exec_id && execById(q.exec_id)) S.exec = q.exec_id;
+    S.quoteId = q.id; closeModal(); S.view = 'sell'; renderView(); setCartOpen(true);
+    toast('Quotation ' + q.quote_no + ' is in the bag. Tap PAY.');
+  }
+  function quotesHead() {
+    return '<div class="page-head" style="margin-top:-4px"><div class="seg">' + [['open', 'Open'], ['sold', 'Sold'], ['lost', 'Lost']].map(function (x) { return '<button data-act="q-tab" data-t="' + x[0] + '" class="' + ((S.quoteTab || 'open') === x[0] ? 'active' : '') + '">' + x[1] + '</button>'; }).join('') + '</div>' +
+      '<div class="spacer"></div><button class="btn gold" data-act="nav" data-view="sell">+ New quotation</button></div><p class="small muted" style="margin:-4px 0 12px">To make one: put products in the bag, add the customer, then tap <b>📄 Quotation</b>.</p>';
+  }
+  function loadQuotes(el) {
+    api('f_quotes', { query: '&status=' + (S.quoteTab || 'open') + (isManager() && S.clientExec && S.clientExec !== 'none' ? '&exec=' + S.clientExec : '') }).then(function (d) {
+      if (!el()) return;
+      S._quotes = d.quotes;
+      el().innerHTML = d.quotes.length ? '<div class="table-wrap"><table class="tbl"><thead><tr><th>Quotation</th><th>Customer</th><th class="hide-sm">Valid until</th><th class="r">Total</th></tr></thead><tbody>' + d.quotes.map(function (q) {
+        return '<tr class="click" data-act="q-open" data-id="' + q.id + '"><td><b>' + esc(q.quote_no) + '</b><div class="small muted">' + esc(ago(q.created_at)) + (isManager() && q.exec_name ? ' · ' + esc(q.exec_name) : '') + '</div></td><td>' + esc(titleCase(q.name || q.phone)) + (q.status === 'expired' ? ' <span class="badge off">Expired</span>' : '') + '</td><td class="hide-sm">' + esc(niceDate(q.valid_until + ' 00:00:00').split(',')[0]) + '</td><td class="r num">' + money(q.total) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="empty"><div class="big">No quotations here</div>Put products in the bag, add the customer, then tap <b>📄 Quotation</b>.</div>';
+    }).catch(function (e) { if (el()) el().innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+
+  // ---- money owed by clients
+  function dueLbl(d) {
+    if (d.status === 'paid') return '<span class="badge ok">Paid ' + esc(ago(d.closed_at)) + '</span>';
+    var days = Math.round((new Date(d.due_date + 'T00:00:00') - new Date(addDays(0) + 'T00:00:00')) / 86400000);
+    return days < 0 ? '<span class="badge out">Late ' + (-days) + ' day' + (days === -1 ? '' : 's') + '</span>' : days === 0 ? '<span class="badge low">Due today</span>' : '<span class="badge">In ' + days + ' day' + (days === 1 ? '' : 's') + '</span>';
+  }
+  function remindText(d) {
+    return 'Hello ' + titleCase(d.name) + ', a gentle reminder from ' + (S.settings.store_name || 'FOMAXO') + ': ' + inr(d.left) + ' is due' + (d.note ? ' for ' + d.note : '') + '.' +
+      (S.settings.store_upi ? ' You can pay by UPI to ' + S.settings.store_upi + '.' : '') + ' Thank you!' + (isExec() ? ' – ' + S.user.name : '');
+  }
+  function dueCard(d) {
+    return '<div class="call-card due-card' + (d.status === 'open' && d.due_date < addDays(0) ? ' late' : '') + '"><div class="row"><button class="link-plain grow" data-act="cl-open" data-id="' + d.customer_id + '"><b>' + esc(titleCase(d.name)) + '</b> ' + dueLbl(d) +
+      '<div class="small muted">' + esc([d.phone, d.area].filter(Boolean).join(' · ')) + (isManager() && d.exec_name ? ' · 🧑‍💼 ' + esc(d.exec_name) : '') + '</div></button><div class="due-amt"><b class="num">' + inr(d.left) + '</b>' + (d.paid ? '<span class="small muted">of ' + money(d.amount) + '</span>' : '') + '</div></div>' +
+      (d.note || d.receipt_no ? '<div class="call-why">' + esc(d.note || '') + (d.receipt_no ? ' · ' + esc(d.receipt_no) : '') + '</div>' : '') +
+      (d.status === 'open' ? '<div class="call-btns"><button class="btn ok-btn" data-act="due-paid" data-id="' + d.id + '">✓ Got money</button>' + (d.phone ? '<a class="btn" target="_blank" rel="noopener" data-act="due-remind" data-id="' + d.id + '" href="' + esc(waLink(d.phone, remindText(d))) + '">💬 Remind</a><a class="btn" href="' + esc(telLink(d.phone)) + '">📞</a>' : '') + '<button class="btn ghost" data-act="due-later" data-id="' + d.id + '">Later</button></div>' +
+        (d.reminded ? '<div class="small muted" style="margin-top:6px">Reminded ' + d.reminded + '× · last ' + esc(ago(d.reminded_at)) + '</div>' : '') : '') + '</div>';
+  }
+  function loadDues(el) {
+    api('f_dues', { query: '&tab=' + (S.dueTab || 'open') + (isManager() && S.clientExec && S.clientExec !== 'none' ? '&exec=' + S.clientExec : '') }).then(function (d) {
+      if (!el()) return;
+      S._dues = d.dues;
+      el().innerHTML = '<div class="kpis kpis3"><div class="kpi gold"><div class="k-label">Clients owe</div><div class="k-val num">' + inr(d.owed) + '</div><div class="small muted">' + d.count + ' open</div></div>' +
+        '<div class="kpi' + (d.due_now ? ' low' : '') + '"><div class="k-label">Due now</div><div class="k-val num">' + inr(d.due_now) + '</div><div class="small muted">today or late</div></div></div>' +
+        (d.dues.length ? '<div class="calls">' + d.dues.map(dueCard).join('') + '</div>' : '<div class="empty"><div class="big">' + ((S.dueTab || 'open') === 'open' ? 'Nobody owes money 👍' : 'Nothing paid yet') + '</div>' + ((S.dueTab || 'open') === 'open' ? 'When a client will pay later, open the client and tap <b>💰 Owes money</b>.' : '') + '</div>');
+    }).catch(function (e) { if (el()) el().innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+  function dueNewModal(c) {
+    openModal('Money owed · ' + titleCase(c.name || c.phone), '<div class="err m-err hidden"></div><label class="field"><span>Amount still to pay (₹)</span><input class="input big-in" id="du-amt" type="number" inputmode="decimal" min="1" placeholder="e.g. 1500" autofocus></label>' +
+      '<div class="field"><span>Pay by</span><div class="chips wrap">' + [[1, 'Tomorrow'], [3, 'In 3 days'], [7, 'Next week'], [30, 'In a month']].map(function (w) { return '<button class="chip' + (w[0] === 7 ? ' active' : '') + '" data-act="du-day" data-v="' + addDays(w[0]) + '">' + w[1] + '</button>'; }).join('') + '</div><input class="input" type="date" id="du-date" value="' + addDays(7) + '" style="margin-top:8px"></div>' +
+      '<label class="field"><span>For what (optional)</span><input class="input" id="du-note" maxlength="200" placeholder="e.g. Balance for gift order"></label>' +
+      '<p class="small muted">You get a reminder on My day when it is due, with a WhatsApp message ready to send.</p>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="du-save" data-id="' + c.id + '">Save</button></div>');
+  }
+  function duePaidModal(d) {
+    openModal('Money received · ' + titleCase(d.name), '<div class="err m-err hidden"></div><p style="margin-top:0">Still to pay: <b class="num">' + inr(d.left) + '</b></p>' +
+      '<label class="field"><span>Amount received (₹)</span><input class="input big-in" id="dp-amt" type="number" inputmode="decimal" min="1" value="' + (d.left / 100) + '"></label>' +
+      '<div class="field"><span>How</span><div class="chips wrap" id="dp-m">' + [['cash', '💵 Cash'], ['upi', '📱 UPI'], ['card', '💳 Card'], ['bank', '🏦 Bank']].map(function (m, i) { return '<button class="chip' + (i === 0 ? ' active' : '') + '" data-act="dp-m" data-v="' + m[0] + '">' + m[1] + '</button>'; }).join('') + '</div></div>' +
+      '<div id="dp-next" class="field hidden"><span>When will they pay the rest?</span><input class="input" type="date" id="dp-date" value="' + addDays(7) + '"></div>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn ok-btn big" data-act="dp-save" data-id="' + d.id + '">✓ Save</button></div>');
+    S._dpM = 'cash';
+    $('#dp-amt').addEventListener('input', function (e) { $('#dp-next').classList.toggle('hidden', toFils(e.target.value) >= d.left); });
+  }
+
+  // ---- visits list (Clients → Visits)
+  function loadVisits(el) {
+    api('f_visits', { query: '&from=' + addDays(-6) + '&to=' + addDays(0) + (isManager() && S.clientExec && S.clientExec !== 'none' ? '&exec=' + S.clientExec : '') }).then(function (d) {
+      if (!el()) return;
+      var day = '';
+      el().innerHTML = d.visits.length ? '<div class="card visit-list">' + d.visits.map(function (v) {
+        var vd = v.created_at.slice(0, 10), h = vd !== day ? '<h3 class="set-h">' + (vd === addDays(0) ? 'Today' : vd === addDays(-1) ? 'Yesterday' : esc(niceDate(v.created_at).split(',')[0])) + '</h3>' : '';
+        day = vd;
+        return h + '<div class="list-row visit-row"><span class="v-time num">' + niceTime(v.created_at) + '</span><span class="grow"><b>' + esc(titleCase(v.name)) + '</b>' + (v.area ? ' <span class="small muted">' + esc(v.area) + '</span>' : '') +
+          (v.note ? '<div class="small">' + esc(v.note) + '</div>' : '') + '<div class="small muted">' + (isManager() ? '🧑‍💼 ' + esc(v.user_name) + ' · ' : '') + (v.lat != null ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + v.lat + ',' + v.lng + '">📍 On map</a>' : 'No location') + '</div></span>' +
+          (isManager() ? '<button class="btn sm" data-act="route-open" data-id="' + v.user_id + '" data-day="' + vd + '">Route</button>' : '') + '</div>';
+      }).join('') + '</div>' : '<div class="empty"><div class="big">No visits in the last 7 days</div>At a client, tap <b>📍 Check in</b>.</div>';
+    }).catch(function (e) { if (el()) el().innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+
+  // ---- My day: field numbers for the executive
+  function loadMyField(uid, mine) {
+    api('f_myfield', { query: mine ? '' : '&user=' + uid }).then(function (d) {
+      var el = $('#field-card'); if (!el) return;
+      var p = d.payout;
+      var bo = d.boost || {}, badges = [];
+      if (bo.streak >= 2) badges.push('🔥 ' + bo.streak + ' days on time');
+      if (bo.visits_today) badges.push('📍 ' + bo.visits_today + ' visit' + (bo.visits_today === 1 ? '' : 's') + ' today');
+      if (bo.km >= 0.5) badges.push('👣 ' + bo.km + ' km today');
+      if (bo.rating) badges.push('⭐ ' + bo.rating + ' rating');
+      var boost = bo.rank ? '<div class="boost"><div class="boost-top"><div class="boost-rank">#' + bo.rank + '<small>of ' + bo.of + '</small></div><div class="grow"><b>' + (bo.rank === 1 ? '🏆 You are #1 this month!' : 'You are #' + bo.rank + ' this month') + '</b>' +
+        '<div class="small">' + (bo.rank > 1 ? 'Sell <b class="num">' + inr(bo.gap) + '</b> more to reach #' + (bo.rank - 1) + '.' : 'Keep going, stay on top.') + '</div></div>' +
+        (mine ? '<button class="btn sm gold" data-act="route-open" data-id="' + uid + '">🗺 My route</button>' : '') + '</div>' +
+        (badges.length ? '<div class="badges">' + badges.map(function (b) { return '<span class="bdg">' + esc(b) + '</span>'; }).join('') + '</div>' : '') + '</div>' : '';
+      el.innerHTML = boost + '<div class="field-row">' +
+        (mine ? '<button class="pchoice slim" data-act="ci-open"><span class="pi">📍</span><b>Check in</b><small>' + d.visits.length + ' today</small></button>' : '<div class="pchoice slim"><span class="pi">📍</span><b>' + d.visits.length + ' visits</b><small>today</small></div>') +
+        '<button class="pchoice slim" data-act="nav" data-view="clients" data-ctab="leads"><span class="pi">🌱</span><b>Leads</b><small>' + d.leads + ' open</small></button>' +
+        '<button class="pchoice slim" data-act="nav" data-view="clients" data-ctab="quotes"><span class="pi">📄</span><b>Quotes</b><small>' + d.quotes + ' open</small></button>' +
+        '<button class="pchoice slim' + (d.owed ? ' owe' : '') + '" data-act="nav" data-view="clients" data-ctab="money"><span class="pi">💰</span><b>' + (d.owed ? inr(d.owed) : 'Money') + '</b><small>' + (d.owed ? 'to collect' : 'nobody owes') + '</small></button></div>' +
+        (d.dues.length ? '<div class="card"><div class="row" style="margin-bottom:6px"><h3 class="grow" style="margin:0">Money to collect today</h3></div>' + d.dues.map(dueCard).join('') + '</div>' : '') +
+        (p && (p.commission || p.is_paid) ? '<div class="payout-line">' + (p.is_paid ? '✓ Commission for ' + monthName(p.month) + ' paid: <b class="num">' + inr(p.paid) + '</b> on ' + esc(niceDate(p.paid_at).split(',')[0]) :
+          'Commission for ' + monthName(p.month) + ': <b class="num">' + inr(p.commission) + '</b> · <span class="low-text">not paid yet</span>') + '</div>' : '');
+      S._dues = (S._dues || []).concat(d.dues);
+    }).catch(function () { /* offline */ });
+  }
+  function monthName(ym) { var d = new Date(ym + '-01T12:00:00'); return d.toLocaleString('en-IN', { month: 'long' }); }
+
+  // ---- commission payout sheet (owner)
+  // ---- leave requests, expense claims, product catalogues
+  var LEAVE_KIND = { leave: 'Leave', sick: 'Sick leave', half: 'Half day' };
+  var EXP_KIND = { fuel: '⛽ Fuel', travel: '🚌 Travel', food: '🍽 Food', other: '🧾 Other' };
+  var ST_TXT = { pending: 'Waiting', approved: 'Approved', rejected: 'Not approved' };
+  function stBadge(st) { return '<span class="badge ' + (st === 'approved' ? 'ok' : st === 'pending' ? 'low' : 'off') + '">' + ST_TXT[st] + '</span>'; }
+  function dayShort(d) { return niceDate(d + ' 00:00:00').split(',')[0]; }
+  function leaveDays(l) { return l.kind === 'half' ? dayShort(l.from) + ' · half day' : l.from === l.to ? dayShort(l.from) : dayShort(l.from) + ' to ' + dayShort(l.to) + ' · ' + l.days + ' days'; }
+  function attExtrasRow(a) {
+    var lv = a.leave || {}, nx = lv.next;
+    return (lv.today ? '<div class="att-leave">🌴 On ' + (lv.today === 'half' ? 'half-day leave' : 'leave') + ' today</div>' : nx && nx.from > addDays(0) ? '<div class="att-leave">🌴 ' + (nx.status === 'approved' ? 'Leave' : 'Leave asked') + ': ' + esc(nx.from === nx.to ? dayShort(nx.from) : dayShort(nx.from) + ' to ' + dayShort(nx.to)) + (nx.status === 'pending' ? ' · waiting' : ' · approved') + '</div>' : '') +
+      '<div class="att-more"><button class="btn sm" data-act="lv-open">🌴 Leave</button><button class="btn sm" data-act="ex-open">🧾 Expense claim</button></div>';
+  }
+
+  function leaveModal() {
+    S._lvKind = 'leave';
+    openModal('My leave', '<div class="err m-err hidden"></div><div class="field"><span>What kind</span><div class="chips wrap">' + Object.keys(LEAVE_KIND).map(function (k) { return '<button class="chip' + (k === 'leave' ? ' active' : '') + '" data-act="lv-kind" data-v="' + k + '">' + LEAVE_KIND[k] + '</button>'; }).join('') + '</div></div>' +
+      '<div class="grid2"><label class="field"><span>From</span><input class="input" type="date" id="lv-from" value="' + addDays(1) + '" min="' + addDays(-7) + '"></label><label class="field" id="lv-to-f"><span>To</span><input class="input" type="date" id="lv-to" value="' + addDays(1) + '" min="' + addDays(-7) + '"></label></div>' +
+      '<label class="field"><span>Reason (optional)</span><input class="input" id="lv-why" maxlength="300" placeholder="e.g. Family function"></label>' +
+      '<button class="btn gold big block" data-act="lv-save">Send to manager</button><h3 class="set-h">My requests</h3><div id="lv-list"><div class="status-line"><span class="spinner"></span> Loading…</div></div>');
+    $('#lv-from').addEventListener('change', function (e) { if ($('#lv-to').value < e.target.value) $('#lv-to').value = e.target.value; });
+    loadMyLeaves();
+  }
+  function loadMyLeaves() {
+    api('x_leaves').then(function (d) {
+      var el = $('#lv-list'); if (!el) return;
+      el.innerHTML = d.leaves.length ? d.leaves.map(function (l) {
+        return '<div class="list-row"><span><b>' + esc(leaveDays(l)) + '</b> ' + stBadge(l.status) + '<div class="small muted">' + esc(LEAVE_KIND[l.kind]) + (l.reason ? ' · ' + esc(l.reason) : '') + (l.reply ? ' · ' + esc(l.decided_by) + ': ' + esc(l.reply) : '') + '</div></span>' +
+          (l.status === 'pending' ? '<button class="btn sm ghost" data-act="lv-cancel" data-id="' + l.id + '">Cancel</button>' : '') + '</div>';
+      }).join('') : '<p class="small muted">No leave asked yet.</p>';
+    }).catch(function (e) { var el = $('#lv-list'); if (el) el.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+
+  function expenseModal() {
+    S._exKind = 'fuel'; S._exPhoto = '';
+    openModal('Expense claim', '<div class="err m-err hidden"></div><div class="field"><span>For</span><div class="chips wrap">' + Object.keys(EXP_KIND).map(function (k) { return '<button class="chip' + (k === 'fuel' ? ' active' : '') + '" data-act="ex-kind" data-v="' + k + '">' + EXP_KIND[k] + '</button>'; }).join('') + '</div></div>' +
+      '<div class="grid2"><label class="field"><span>Amount on the bill (₹)</span><input class="input big-in" id="ex-amt" type="number" inputmode="decimal" min="1" step="0.01" placeholder="0"></label><label class="field"><span>Bill date</span><input class="input" type="date" id="ex-day" value="' + addDays(0) + '" max="' + addDays(0) + '"></label></div>' +
+      '<label class="field" id="ex-km-f"><span>Kilometres (optional)</span><input class="input" id="ex-km" type="number" inputmode="numeric" min="0" placeholder="e.g. 42"></label>' +
+      '<label class="field"><span>Note (optional)</span><input class="input" id="ex-note" maxlength="300" placeholder="e.g. Visit to Kakkanad clients"></label>' +
+      '<img id="ex-prev" class="bill-prev hidden" alt=""><label class="btn block big">📷 Photo of the bill<input type="file" id="ex-photo" accept="image/*" capture="environment" hidden></label>' +
+      '<button class="btn gold big block" data-act="ex-save" style="margin-top:10px">Send to manager</button><h3 class="set-h">My claims</h3><div id="ex-list"><div class="status-line"><span class="spinner"></span> Loading…</div></div>');
+    $('#ex-photo').addEventListener('change', function (e) {
+      var f = e.target.files && e.target.files[0]; if (!f) return;
+      var img = new Image(), url = URL.createObjectURL(f);
+      img.onload = function () {
+        var w = Math.min(900, img.width), h = Math.round(img.height * w / img.width), cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h); URL.revokeObjectURL(url);
+        S._exPhoto = cv.toDataURL('image/jpeg', 0.6);
+        var pv = $('#ex-prev'); pv.src = S._exPhoto; pv.classList.remove('hidden');
+      };
+      img.src = url;
+    });
+    loadMyExpenses();
+  }
+  function expRow(x, mgr) {
+    return '<div class="list-row exp-row"><span><b class="num">' + inr(x.amount) + '</b> ' + stBadge(x.status) + (mgr ? ' <b>' + esc(x.name) + '</b>' : '') +
+      '<div class="small muted">' + EXP_KIND[x.kind] + ' · ' + esc(dayShort(x.day)) + (x.km ? ' · ' + x.km + ' km' : '') + (x.note ? ' · ' + esc(x.note) : '') + (x.reply ? ' · ' + esc(x.reply) : '') + '</div></span>' +
+      '<span class="row">' + (x.has_photo ? '<button class="btn sm" data-act="ex-bill" data-id="' + x.id + '">🧾 Bill</button>' : '') +
+      (mgr && x.status === 'pending' ? '<button class="btn sm ok-btn" data-act="ex-ok" data-id="' + x.id + '">✓ Approve</button><button class="btn sm ghost" data-act="ex-no" data-id="' + x.id + '">No</button>' : '') +
+      (!mgr && x.status === 'pending' ? '<button class="btn sm ghost" data-act="ex-cancel" data-id="' + x.id + '">Cancel</button>' : '') + '</span></div>';
+  }
+  function loadMyExpenses() {
+    api('x_expenses').then(function (d) {
+      var el = $('#ex-list'); if (!el) return;
+      el.innerHTML = (d.expenses.length ? '<p class="small muted" style="margin-top:0">Approved: <b class="num">' + inr(d.sum.approved) + '</b> · waiting: <b class="num">' + inr(d.sum.pending) + '</b>. Approved claims are paid with your monthly commission.</p>' + d.expenses.map(function (x) { return expRow(x); }).join('') : '<p class="small muted">No claims yet.</p>');
+    }).catch(function (e) { var el = $('#ex-list'); if (el) el.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+
+  // Manager: requests waiting for a decision, at the top of Team → Attendance
+  function loadApprovals() {
+    var box = $('#att-approve'); if (!box) return;
+    Promise.all([api('x_leaves', { query: '&status=pending' }), api('x_expenses')]).then(function (r) {
+      box = $('#att-approve'); if (!box) return;
+      var lv = r[0].leaves, ex = r[1].expenses.filter(function (x) { return x.status === 'pending'; });
+      S._exList = r[1].expenses;
+      box.innerHTML = (lv.length || ex.length ? '<div class="card approve-card"><h3 class="set-h" style="margin-top:0">Waiting for you</h3>' +
+        lv.map(function (l) {
+          return '<div class="list-row"><span><b>🌴 ' + esc(l.name) + '</b> · ' + esc(leaveDays(l)) + '<div class="small muted">' + esc(LEAVE_KIND[l.kind]) + (l.reason ? ' · ' + esc(l.reason) : '') + '</div></span>' +
+            '<span class="row"><button class="btn sm ok-btn" data-act="lv-ok" data-id="' + l.id + '">✓ Approve</button><button class="btn sm ghost" data-act="lv-no" data-id="' + l.id + '">No</button></span></div>';
+        }).join('') + ex.map(function (x) { return expRow(x, true); }).join('') + '</div>' : '') +
+        '<div class="row" style="justify-content:flex-end;gap:8px;margin-bottom:12px;flex-wrap:wrap"><button class="btn sm" data-act="lv-all">🌴 All leave</button><button class="btn sm" data-act="ex-all">🧾 All expenses</button></div>';
+    }).catch(function () { /* the list below still works */ });
+  }
+  function allLeavesModal() {
+    openModal('Leave', '<div class="status-line"><span class="spinner"></span> Loading…</div>');
+    api('x_leaves').then(function (d) {
+      setModalBody(d.leaves.length ? d.leaves.map(function (l) {
+        return '<div class="list-row"><span><b>' + esc(l.name) + '</b> · ' + esc(leaveDays(l)) + ' ' + stBadge(l.status) + '<div class="small muted">' + esc(LEAVE_KIND[l.kind]) + (l.reason ? ' · ' + esc(l.reason) : '') + (l.decided_by ? ' · ' + esc(l.decided_by) : '') + '</div></span>' +
+          (l.status === 'pending' ? '<span class="row"><button class="btn sm ok-btn" data-act="lv-ok" data-id="' + l.id + '">✓</button><button class="btn sm ghost" data-act="lv-no" data-id="' + l.id + '">No</button></span>' : '<button class="link-btn small" data-act="lv-undo" data-id="' + l.id + '">Undo</button>') + '</div>';
+      }).join('') : '<p class="muted">No leave asked in the last 2 months.</p>');
+    }).catch(function (e) { setModalBody('<p class="err">' + esc(e.message) + '</p>'); });
+  }
+  function allExpensesModal(month) {
+    month = month || addDays(0).slice(0, 7);
+    var opts = []; for (var i = 0; i < 6; i++) { var d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); var v = ymd(d).slice(0, 7); opts.push('<option value="' + v + '"' + (v === month ? ' selected' : '') + '>' + d.toLocaleString('en-IN', { month: 'long', year: 'numeric' }) + '</option>'); }
+    openModal('Expense claims', '<select class="input" id="exm-m" style="margin-bottom:12px">' + opts.join('') + '</select><div id="exm-body"><div class="status-line"><span class="spinner"></span> Loading…</div></div>');
+    $('#exm-m').addEventListener('change', function (e) { allExpensesModal(e.target.value); });
+    api('x_expenses', { query: '&month=' + month }).then(function (d) {
+      var b = $('#exm-body'); if (!b) return; S._exList = d.expenses; S._exMonth = month;
+      b.innerHTML = d.expenses.length ? '<p class="small muted" style="margin-top:0">Approved <b class="num">' + inr(d.sum.approved) + '</b> · waiting <b class="num">' + inr(d.sum.pending) + '</b>. Approved claims are added to the payout sheet.</p>' + d.expenses.map(function (x) { return expRow(x, true); }).join('') : '<p class="muted">No claims this month.</p>';
+    }).catch(function (e) { var b = $('#exm-body'); if (b) b.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+  function decide(kind, id, status) {
+    api(kind === 'lv' ? 'x_leave_decide' : 'x_expense_decide', { body: { id: id, status: status } }).then(function () {
+      toast(status === 'approved' ? '✓ Approved.' : status === 'rejected' ? 'Not approved.' : 'Back to waiting.');
+      if ($('#exm-body')) allExpensesModal(S._exMonth); else if ($('.modal') && $('.modal-head h2') && /^Leave$/.test($('.modal-head h2').textContent)) allLeavesModal();
+      loadApprovals();
+    }).catch(function (er) { toast(er.message, true); });
+  }
+
+  // ---- catalogue: the executive picks products, the client gets a link (photos, sizes, their prices) + PDF
+  function catalogPick(client) {
+    S._cat = { client: client || null, picked: {}, q: '' };
+    openModal('Send a catalogue', '<div class="err m-err hidden"></div>' +
+      (client ? '<p style="margin-top:0">For <b>' + esc(titleCase(client.name || client.phone)) + '</b>' + (client.prices_list && client.prices_list.length ? ' · their agreed prices are used' : '') + '</p>' :
+        '<div class="grid2"><label class="field"><span>Client name</span><input class="input" id="cat-name" maxlength="100" placeholder="Optional"></label><label class="field"><span>WhatsApp number</span><input class="input" id="cat-phone" type="tel" inputmode="tel" placeholder="Optional"></label></div>') +
+      '<label class="search">' + ICON.search + '<input class="input" id="cat-q" type="search" placeholder="Search products"></label>' +
+      '<div class="row" style="margin:8px 0"><span class="small muted grow" id="cat-n">0 picked</span><button class="link-btn small" data-act="cat-all">Pick all shown</button></div>' +
+      '<div id="cat-list" class="cat-list"></div>' +
+      '<label class="field"><span>Note on the catalogue (optional)</span><input class="input" id="cat-note" maxlength="300" placeholder="e.g. New arrivals for your shop"></label>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="cat-save">📚 Make catalogue</button></div>');
+    $('#cat-q').addEventListener('input', function (e) { S._cat.q = e.target.value; renderCatList(); });
+    renderCatList();
+  }
+  function catPrice(p) {
+    var c = S._cat.client, l = c && c.prices_list ? c.prices_list.filter(function (x) { return x.product_id === p.id; })[0] : null;
+    return l ? l.price : p.price;
+  }
+  function renderCatList() {
+    var q = (S._cat.q || '').trim().toLowerCase(), el = $('#cat-list'); if (!el) return;
+    var list = S.products.filter(function (p) { return p.active && (!q || (p.name + ' ' + p.variant + ' ' + p.family).toLowerCase().indexOf(q) >= 0); }).slice(0, 200);
+    S._cat.shown = list.map(function (p) { return p.id; });
+    el.innerHTML = list.map(function (p) {
+      var on = !!S._cat.picked[p.id], pr = catPrice(p);
+      return '<button class="cat-row' + (on ? ' on' : '') + '" data-act="cat-tog" data-id="' + p.id + '"><span class="cat-ck">' + (on ? '✓' : '') + '</span>' + (p.image ? '<img src="' + esc(thumb(p.image, 120)) + '" alt="" onerror="this.remove()">' : '<span class="cl-ph">' + esc(shortName(p.name).charAt(0)) + '</span>') +
+        '<span class="grow"><b>' + esc(shortName(p.name)) + '</b> <span class="muted">' + esc(p.variant) + '</span></span><span class="num">' + (pr < p.price ? '<s class="muted small">' + money(p.price) + '</s> ' : '') + money(pr) + '</span></button>';
+    }).join('') || '<p class="small muted">No products found.</p>';
+    $('#cat-n').textContent = Object.keys(S._cat.picked).length + ' picked';
+  }
+  function catalogSave() {
+    var ids = Object.keys(S._cat.picked).map(Number), c = S._cat.client;
+    if (!ids.length) { modalErr('Pick at least one product.'); return; }
+    api('x_catalog_save', { body: { products: ids, customer_id: c ? c.id : 0, name: c ? '' : ($('#cat-name').value || '').trim(), phone: c ? '' : ($('#cat-phone').value || '').trim(),
+      note: $('#cat-note').value.trim(), store_id: curStoreId(), exec_id: isExec() ? S.user.id : 0 } }).then(function (d) { catalogModal(d.catalog, true); if (S.view === 'clients' && S.clientTab === 'catalog') loadClients(); })
+      .catch(function (er) { modalErr(er.message); });
+  }
+  function catalogText(c) {
+    return 'Hello' + (c.name ? ' ' + titleCase(c.name) : '') + ', here is our catalogue from ' + (S.settings.store_name || 'FOMAXO') + ' (' + c.items.length + ' product' + (c.items.length === 1 ? '' : 's') + ', with photos and prices):\n' + c.url +
+      (c.note ? '\n' + c.note : '') + '\nReply here to order. Thank you!';
+  }
+  function catalogModal(c, fresh) {
+    S._catalog = c;
+    openModal('Catalogue', (fresh ? '<div class="note ok-note">✓ Catalogue ready. Send it to the client now.</div>' : '') +
+      '<div class="q-head"><div class="grow"><b>' + esc(titleCase(c.name || 'No name')) + '</b><div class="small muted">' + esc(c.phone || '') + (c.phone ? ' · ' : '') + c.items.length + ' products · ' + esc(ago(c.created_at)) + '</div></div></div>' +
+      '<div class="q-btns">' + (c.phone ? '<a class="btn gold big" target="_blank" rel="noopener" href="' + esc(waLink(c.phone, catalogText(c))) + '">📤 Send on WhatsApp</a>' : '<a class="btn gold big" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent(catalogText(c)) + '">📤 Send on WhatsApp</a>') +
+      '<button class="btn" data-act="cat-pdf">⬇ Download PDF</button><button class="btn" data-act="cat-copy">🔗 Copy link</button></div>' +
+      (S.online ? '<div class="rframe-wrap"><iframe class="rframe" id="catframe" src="' + esc('catalog.php?t=' + encodeURIComponent(c.token) + '&embed=1&theme=' + (isDark() ? 'dark' : 'light')) + '" title="Catalogue"></iframe></div>' : ''), { wide: true });
+    var fr = $('#catframe');
+    if (fr) {
+      var fit = function () { try { var d = fr.contentDocument, sh = d && d.querySelector('.sheet'); if (sh) fr.style.height = Math.ceil(sh.getBoundingClientRect().bottom + d.defaultView.scrollY + 6) + 'px'; } catch (e) { /* ignore */ } };
+      fr.addEventListener('load', function () { fit(); setTimeout(fit, 500); setTimeout(fit, 1500); });
+    }
+  }
+  function loadCatalogs(el) {
+    api('x_catalogs', { query: isManager() && S.clientExec && S.clientExec !== 'none' ? '&exec=' + S.clientExec : '' }).then(function (d) {
+      if (!el()) return;
+      S._catalogs = d.catalogs;
+      el().innerHTML = d.catalogs.length ? '<div class="table-wrap"><table class="tbl"><thead><tr><th>Sent to</th><th class="r">Products</th></tr></thead><tbody>' + d.catalogs.map(function (c) {
+        return '<tr class="click" data-act="cat-open" data-id="' + c.id + '"><td><b>' + esc(titleCase(c.name || c.phone || 'No name')) + '</b><div class="small muted">' + esc(ago(c.created_at)) + (isManager() && c.exec_name ? ' · ' + esc(c.exec_name) : '') + '</div></td><td class="r num">' + c.items.length + '</td></tr>';
+      }).join('') + '</tbody></table></div>' : '<div class="empty">No catalogues sent yet. Tap <b>+ New catalogue</b>, pick products and send the link on WhatsApp.</div>';
+    }).catch(function (e) { if (el()) el().innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; });
+  }
+
+  function payoutModal(month) {
+    month = month || addDays(0).slice(0, 7);
+    var opts = []; for (var i = 0; i < 6; i++) { var d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); var v = ymd(d).slice(0, 7); opts.push('<option value="' + v + '"' + (v === month ? ' selected' : '') + '>' + d.toLocaleString('en-IN', { month: 'long', year: 'numeric' }) + '</option>'); }
+    openModal('Commission payout', '<select class="input" id="po-m" style="margin-bottom:12px">' + opts.join('') + '</select><div id="po-body"><div class="status-line"><span class="spinner"></span> Loading…</div></div>');
+    $('.modal').classList.add('wide');
+    $('#po-m').addEventListener('change', function (e) { loadPayouts(e.target.value); });
+    loadPayouts(month);
+  }
+  function loadPayouts(month) {
+    S._poMonth = month;
+    api('f_payouts', { query: '&month=' + month }).then(function (d) {
+      var b = $('#po-body'); if (!b) return;
+      S._po = d.rows;
+      var tot = 0, paid = 0, exp = 0; d.rows.forEach(function (r) { tot += r.to_pay; paid += r.paid; exp += r.expenses; });
+      b.innerHTML = '<div class="table-wrap"><table class="tbl"><thead><tr><th>Sales executive</th><th class="r hide-sm">Sold</th><th class="r hide-sm">Commission</th><th class="r hide-sm">Expenses</th><th class="r">To pay</th><th class="r">Paid</th></tr></thead><tbody>' + d.rows.map(function (r) {
+        var more = r.is_paid && r.to_pay > r.paid ? r.to_pay - r.paid : 0;
+        return '<tr><td><b>' + esc(r.name) + '</b><div class="small muted">' + r.sales + ' sale' + (r.sales === 1 ? '' : 's') + ' · ' + r.commission_pct + '%</div><div class="small muted show-sm">' + money(r.commission) + ' commission' + (r.expenses ? ' + ' + money(r.expenses) + ' expenses' : '') + '</div></td><td class="r num hide-sm">' + money(r.total) + '</td><td class="r num hide-sm">' + money(r.commission) + '</td><td class="r num hide-sm">' + (r.expenses ? money(r.expenses) + '<div class="small muted">' + r.expense_count + ' bill' + (r.expense_count === 1 ? '' : 's') + '</div>' : '—') + '</td><td class="r num"><b>' + money(r.to_pay) + '</b></td><td class="r">' +
+          (r.is_paid ? '<span class="ok-text">✓ ' + money(r.paid) + '</span><div class="small muted">' + esc(niceDate(r.paid_at).split(',')[0]) + (r.paid_note ? ' · ' + esc(r.paid_note) : '') + '</div>' + (more ? '<div class="small low-text">' + money(more) + ' more</div>' : '') + '<button class="link-btn small" data-act="po-undo" data-id="' + r.user_id + '">Undo</button>' :
+            r.to_pay ? '<button class="btn sm ok-btn" data-act="po-pay" data-id="' + r.user_id + '">Mark paid</button>' : '<span class="muted">—</span>') + '</td></tr>';
+      }).join('') + '<tr class="tot"><td><b>Total</b></td><td class="hide-sm"></td><td class="hide-sm"></td><td class="r num hide-sm">' + money(exp) + '</td><td class="r num"><b>' + money(tot) + '</b></td><td class="r num">' + money(paid) + '</td></tr></tbody></table></div>' +
+        '<p class="small muted">To pay = commission + approved expense claims. Commission is worked out on each sale when it is made. Sales or claims after you mark paid show as “more to pay”.</p>' +
+        '<div class="modal-foot"><button class="btn" data-act="po-csv">⬇ Download sheet</button><button class="btn" data-act="modal-close">Close</button></div>';
+    }).catch(function (e) { var b = $('#po-body'); if (b) b.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+
+  // ---- evening summary for the owner (free: opens WhatsApp with the message ready)
+  function summaryModal(date) {
+    date = date || addDays(0);
+    openModal('Daily summary', '<input class="input" type="date" id="sm-d" value="' + date + '" max="' + addDays(0) + '" style="margin-bottom:10px"><div id="sm-body"><div class="status-line"><span class="spinner"></span> Loading…</div></div>');
+    $('#sm-d').addEventListener('change', function (e) { loadSummary(e.target.value); });
+    loadSummary(date);
+  }
+  function loadSummary(date) {
+    api('f_summary', { query: '&date=' + date }).then(function (d) {
+      var b = $('#sm-body'); if (!b) return;
+      S._sum = d;
+      b.innerHTML = '<pre class="sum-pre">' + esc(d.text).replace(/\*([^*]+)\*/g, '<b>$1</b>') + '</pre>' +
+        '<label class="field"><span>Send to WhatsApp number</span><div class="phone-row"><input class="input" id="sm-to" type="tel" inputmode="tel" placeholder="e.g. 919876543210" value="' + esc(d.send_to) + '"></div></label>' +
+        '<p class="small muted">Every evening after 7 PM a reminder appears at the top of your screen. One tap opens WhatsApp with this message ready. Sending it fully automatically would need WhatsApp’s paid business service.</p>' +
+        '<div class="modal-foot"><button class="btn" data-act="sm-copy">Copy</button><button class="btn gold big" data-act="sm-send">💬 Send on WhatsApp</button></div>';
+    }).catch(function (e) { var b = $('#sm-body'); if (b) b.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+  function checkSummaryBar() {
+    var bar = $('#sum-bar'); if (!bar) return;
+    var show = isManager() && (S.execs || []).length && new Date().getHours() >= 19 && LS.get('fx_sum_sent', '') !== addDays(0);
+    bar.classList.toggle('hidden', !show);
+    if (show) bar.innerHTML = '<span class="grow">📊 <b>Today’s summary is ready</b> <span class="muted">· sales, visits and calls of every executive</span></span><button class="btn gold" data-act="sum-open">Send on WhatsApp</button><button class="btn ghost icon-btn" data-act="sum-hide" aria-label="Hide">✕</button>';
+  }
+  setInterval(checkSummaryBar, 300000);
+  // Team → Sales executives → commission and price limit per product
+  function rulesModal() {
+    openModal('Commission and price limits', '<div class="status-line"><span class="spinner"></span> Loading…</div>');
+    $('.modal').classList.add('wide');
+    api('product_rules').then(function (d) {
+      var ex = S.execs || [];
+      setModalBody('<div class="err m-err hidden"></div>' +
+        '<p class="small muted" style="margin-top:0"><b>Commission:</b> leave empty to use each executive\u2019s own % (' + (ex.length ? ex.map(function (x) { return esc(x.name.split(' ')[0]) + ' ' + x.commission_pct + '%'; }).join(', ') : 'set on each executive') + '). Or give this product its own % or a fixed ₹ per piece.<br>' +
+        '<b>Lowest price:</b> how far below list price executives may sell it. Empty = their own limit. The stricter limit wins; lower prices need your OK.</p>' +
+        '<label class="search" style="margin-bottom:10px">' + ICON.search + '<input class="input" id="rules-q" type="search" placeholder="Search product"></label>' +
+        '<div class="rules-list">' + d.products.filter(function (x) { return x.active; }).map(function (x) {
+          var v = x.com_kind === 'pct' ? x.com_val / 100 : x.com_kind === 'amt' ? x.com_val / 100 : '';
+          return '<div class="rule-row" data-id="' + x.id + '" data-name="' + esc((x.name + ' ' + x.variant).toLowerCase()) + '"><div class="rule-name"><b>' + esc(shortName(x.name)) + '</b> <span class="muted">' + esc(x.variant) + '</span><div class="small muted num">List ' + inr(x.price) + '</div></div>' +
+            '<div class="rule-in"><span class="small muted">Commission</span><div class="phone-row"><input class="input r-com" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Exec\u2019s %" value="' + v + '">' +
+            '<select class="input r-kind"><option value="pct"' + (x.com_kind !== 'amt' ? ' selected' : '') + '>%</option><option value="amt"' + (x.com_kind === 'amt' ? ' selected' : '') + '>₹ each</option></select></div></div>' +
+            '<div class="rule-in"><span class="small muted">Max below list</span><div class="phone-row"><input class="input r-lim" type="number" inputmode="decimal" min="0" max="100" step="0.5" placeholder="Exec\u2019s" value="' + (x.max_below_pct == null ? '' : x.max_below_pct) + '"><span class="unit">%</span></div></div></div>';
+        }).join('') + '</div>' +
+        '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="rules-save">Save</button></div>');
+      $('#rules-q').addEventListener('input', function (e) {
+        var q = e.target.value.trim().toLowerCase();
+        $$('.rule-row').forEach(function (r) { r.classList.toggle('hidden', q && r.getAttribute('data-name').indexOf(q) < 0); });
+      });
+    }).catch(function (e) { setModalBody('<p class="err">' + esc(e.message) + '</p>'); });
+  }
+  function soldByModal() {
+    var ex = S.execs || [];
+    openModal('Who made this sale?', '<p class="small muted" style="margin-top:0">The sales executive gets the sale and the commission.</p><div class="more-choices">' +
+      ex.map(function (x) {
+        return '<button class="pchoice slim' + (S.exec === x.id ? ' picked' : '') + '" data-act="soldby-pick" data-id="' + x.id + '"><span class="pi">🧑‍💼</span><b>' + esc(x.name) + (S.exec === x.id ? ' ✓' : '') + '</b><small>' + esc(x.area || 'Sales executive') + '</small></button>';
+      }).join('') +
+      '<button class="pchoice slim' + (!S.exec ? ' picked' : '') + '" data-act="soldby-pick" data-id="0"><span class="pi">🏬</span><b>No sales executive' + (!S.exec ? ' ✓' : '') + '</b><small>Walk-in sale at the counter</small></button></div>');
+  }
+
+  // ---- after the payment: how did the customer feel? and call them back later
+  function feedbackHtml(s) {
+    if (s.queued || !s.id) return '';
+    return '<div class="fb-box" id="fb-box" data-sale="' + s.id + '"><div class="fb-q">How did the customer feel?</div><div class="faces">' +
+      FACES.map(function (f) { return '<button class="face" data-act="fb-rate" data-r="' + f[0] + '"><span>' + f[1] + '</span><small>' + f[2] + '</small></button>'; }).join('') +
+      '</div><div id="fb-more"></div></div>' +
+      '<button class="btn block call-later" data-act="fu-from-sale">📞 Call this customer later</button>';
+  }
+  function feedbackMore(r) {
+    var tags = r >= 4 ? FB_GOOD : FB_BAD;
+    $('#fb-more').innerHTML = '<div class="small ok-text">✓ Saved. Add what they said (optional):</div><div class="chips wrap">' +
+      tags.map(function (t) { return '<button class="chip" data-act="fb-tag">' + esc(t) + '</button>'; }).join('') + '</div>' +
+      '<div class="phone-row"><input class="input" id="fb-note" maxlength="200" placeholder="Their words…"><button class="btn gold" data-act="fb-save">Save</button></div>';
+  }
+  function sendFeedback(note) {
+    var box = $('#fb-box'); if (!box) return Promise.resolve();
+    return api('feedback', { body: { sale_id: parseInt(box.getAttribute('data-sale'), 10), rating: S._fbRating, comment: note || '' } });
+  }
+
+  // ---- a call to make (follow-up)
+  function callModal(pre) {
+    pre = pre || {};
+    var who = pre.customer_id || pre.phone;
+    var sp = splitPhone(pre.phone || '');
+    var owners = isManager() ? [{ id: S.user.id, name: S.user.name + ' (me)' }].concat(S.execs || []) : [];
+    var defOwner = pre.owner_id || pre.exec_id || S.user.id;
+    var whenOpts = [[0, 'Today'], [1, 'Tomorrow'], [3, 'In 3 days'], [7, 'Next week'], [30, 'In a month']];
+    openModal(pre.id ? 'Change call' : 'Call back later', '<div class="err m-err hidden"></div>' +
+      (who && pre.name ? '<div class="found"><b>📞 ' + esc(titleCase(pre.name || '')) + '</b><div class="small">' + esc(pre.phone || '') + '</div></div>' :
+        '<label class="field"><span>Customer mobile</span><div class="phone-row"><select class="input cc" id="fu-cc">' + ccOptions(sp.iso) + '</select><input class="input" id="fu-phone" type="tel" inputmode="tel" placeholder="98765 43210" value="' + esc(sp.num) + '"></div></label>' +
+        '<label class="field"><span>Name</span><input class="input cap" id="fu-name" autocapitalize="characters" value="' + esc(pre.name || '') + '"></label>') +
+      '<div class="set-h">When to call</div><div class="chips wrap" style="margin-bottom:8px">' + whenOpts.map(function (w) {
+        return '<button class="chip" data-act="fu-when" data-v="' + addDays(w[0]) + '">' + w[1] + '</button>';
+      }).join('') + '</div><input class="input" id="fu-due" type="date" min="' + ymd() + '" value="' + esc(pre.due || addDays(1)) + '" style="margin-bottom:14px">' +
+      '<div class="set-h">Why</div><div class="chips wrap" style="margin-bottom:8px">' + CALL_WHY.map(function (w) { return '<button class="chip" data-act="fu-why">' + esc(w) + '</button>'; }).join('') + '</div>' +
+      '<input class="input" id="fu-reason" maxlength="200" placeholder="e.g. Wants Oud Royale 100 ml" value="' + esc(pre.reason || '') + '" style="margin-bottom:14px">' +
+      (owners.length > 1 ? '<label class="field"><span>Who calls</span><select class="input" id="fu-owner">' + owners.map(function (o) { return '<option value="' + o.id + '"' + (o.id === defOwner ? ' selected' : '') + '>' + esc(o.name) + '</option>'; }).join('') + '</select></label>' : '') +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="fu-save">Save call</button></div>');
+    S._fuPre = pre;
+    var mark = function () { var v = $('#fu-due').value; $$('[data-act=fu-when]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-v') === v); }); };
+    $('#fu-due').addEventListener('change', mark); mark();
+  }
+  function callCard(f, showOwner) {
+    var open = f.status === 'open';
+    return '<div class="call' + (f.overdue ? ' late' : '') + '"><div class="call-top"><div class="grow"><b>' + esc(titleCase(f.name) || f.phone) + '</b> ' + dueLabel(f) +
+      '<div class="small muted">' + esc(f.phone) + (f.area ? ' · ' + esc(f.area) : '') + (showOwner ? ' · ' + esc(f.owner_name) : '') + (f.tries ? ' · tried ' + f.tries + '×' : '') + '</div></div>' +
+      (f.customer_id ? '<button class="btn sm ghost" data-act="cl-open" data-id="' + f.customer_id + '">Client ›</button>' : '') + '</div>' +
+      (f.reason ? '<div class="call-why">' + esc(f.reason) + '</div>' : '') +
+      (f.outcome ? '<div class="small muted">Last: ' + esc(f.outcome) + '</div>' : '') +
+      (open ? '<div class="call-btns"><a class="btn gold" href="' + esc(telLink(f.phone)) + '">📞 Call</a><a class="btn" target="_blank" rel="noopener" href="' + esc(waLink(f.phone)) + '">WhatsApp</a></div>' +
+        '<div class="call-btns"><button class="btn ok-btn" data-act="fu-done" data-id="' + f.id + '">✓ Spoke to them</button><button class="btn" data-act="fu-noans" data-id="' + f.id + '">No answer</button><button class="btn ghost" data-act="fu-lost" data-id="' + f.id + '">Not interested</button></div>' :
+        '<div class="call-btns"><button class="btn sm" data-act="fu-reopen" data-id="' + f.id + '">Call again</button></div>') + '</div>';
+  }
+
+  // ---- My day (sales executive's home)
+  function renderMyDay() {
+    var uid = S.meUser || S.user.id;
+    $('#view').innerHTML = '<div class="page" id="me-page"><div class="status-line"><span class="spinner"></span> Loading…</div></div>';
+    api('my_day', { query: S.meUser ? '&user=' + S.meUser : '' }).then(function (d) {
+      var el = $('#me-page'); if (!el) return;
+      var u = d.user, m = d.month, t = d.today, mine = uid === S.user.id;
+      var target = u.month_target, pct = target ? Math.min(100, Math.round(m.total * 100 / target)) : 0, left = Math.max(0, target - m.total);
+      var hr = new Date().getHours(), hello = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+      el.innerHTML = '<div class="page-head"><div class="grow"><h1>' + (mine ? hello + ', ' + esc(u.name.split(' ')[0]) : esc(u.name)) + '</h1>' +
+        '<div class="muted">Sales executive' + (u.area ? ' · ' + esc(u.area) : '') + '</div></div>' +
+        (S.meUser ? '<button class="btn" data-act="nav" data-view="staff" data-tab="execs">‹ Back to team</button>' : '') + '</div>' +
+        (mine ? '<div id="att-card"></div>' : '') +
+        '<div id="field-card"></div>' +
+        '<div class="kpis">' +
+        '<div class="kpi gold"><div class="k-label">Sold today</div><div class="k-val num">' + inr(t.total) + '</div><div class="small muted">' + t.sales + ' sale' + (t.sales === 1 ? '' : 's') + '</div></div>' +
+        '<div class="kpi"><div class="k-label">Sold this month</div><div class="k-val num">' + inr(m.total) + '</div><div class="small muted">' + m.sales + ' sale' + (m.sales === 1 ? '' : 's') + '</div></div>' +
+        '<div class="kpi ok"><div class="k-label">Commission this month</div><div class="k-val num">' + inr(m.commission) + '</div><div class="small muted">' + (u.commission_pct ? u.commission_pct + '% of each sale' : 'Not set by the manager yet') + '</div></div>' +
+        '<button class="kpi kpi-btn' + (d.calls.length ? ' low' : '') + '" data-act="nav" data-view="clients" data-ctab="calls"><div class="k-label">Calls to make today</div><div class="k-val">' + d.calls.length + '</div><div class="small muted">' + (d.next_calls ? d.next_calls + ' more later ›' : 'See all ›') + '</div></button></div>' +
+        '<div class="card target-card"><div class="row"><h3 class="grow" style="margin:0">Monthly target</h3><b class="num">' + (target ? inr(target) : 'Not set') + '</b></div>' +
+        (target ? '<div class="tbar"><i style="width:' + Math.max(2, pct) + '%"></i></div><div class="small"><b>' + pct + '% done</b><span class="muted"> · ' +
+          (left ? inr(left) + ' to go · ' + d.days_left + ' day' + (d.days_left === 1 ? '' : 's') + ' left · about ' + inr(Math.ceil(left / d.days_left / 100) * 100) + ' a day' : '🎉 Target reached!') + '</span></div>' :
+          '<p class="small muted" style="margin:6px 0 0">The manager sets your target on Team → Sales executives.</p>') + '</div>' +
+        (mine ? '<div class="quick3"><button class="pchoice slim" data-act="nav" data-view="sell"><span class="pi">🛍</span><b>New sale</b><small>Sell to a customer</small></button>' +
+          '<button class="pchoice slim" data-act="nav" data-view="clients" data-ctab="clients"><span class="pi">👥</span><b>My clients</b><small>' + m.clients + ' client' + (m.clients === 1 ? '' : 's') + '</small></button>' +
+          '<button class="pchoice slim" data-act="nav" data-view="stock"><span class="pi">📦</span><b>Check stock</b><small>What is in the store, and prices</small></button></div>' : '') +
+        '<div class="cards2"><div class="card"><div class="row" style="margin-bottom:6px"><h3 class="grow" style="margin:0">Calls to make today</h3>' + (mine ? '<button class="btn sm" data-act="fu-new">+ New call</button>' : '') + '</div>' +
+        (d.calls.length ? d.calls.slice(0, 6).map(function (f) { return callCard(f, false); }).join('') + (d.calls.length > 6 ? '<button class="btn block" data-act="nav" data-view="clients" data-ctab="calls">See all ' + d.calls.length + ' calls</button>' : '') :
+          '<p class="muted">No calls due today. 👍</p>') + '</div>' +
+        '<div class="card"><h3>Your jobs</h3><ol class="jobs">' + JOBS.map(function (j) { return '<li><b>' + esc(j[0]) + '</b><span>' + esc(j[1]) + '</span></li>'; }).join('') + '</ol></div>' +
+        '<div class="card"><h3>This month</h3>' +
+        '<div class="list-row"><span>How customers felt</span><span>' + stars(m.rating) + ' <span class="small muted">(' + m.ratings + ')</span></span></div>' +
+        '<div class="list-row"><span>Calls done</span><b>' + m.calls_done + '</b></div>' +
+        '<div class="list-row"><span>Sales at your own price</span><span>' + m.deals + (m.deal_off ? ' <span class="small muted">· ' + inr(m.deal_off) + ' below list</span>' : '') + '</span></div>' +
+        '<h3 style="margin-top:16px">Last sales</h3>' + (d.recent.length ? d.recent.map(function (s) {
+          return '<div class="list-row"><span><b>' + esc(s.receipt_no) + '</b> <span class="small muted">' + esc(titleCase(s.customer_name || '') || 'Walk-in') + ' · ' + esc(ago(s.created_at)) + '</span></span><span class="num">' + money(s.total) + (Number(s.commission) ? ' <span class="small ok-text">+' + money(s.commission) + '</span>' : '') + '</span></div>';
+        }).join('') : '<p class="muted">No sales yet.</p>') + '</div></div>';
+      if (mine) { if (S.att) renderAttCard(); loadAtt(); }
+      loadMyField(uid, mine);
+    }).catch(function (e) { var el = $('#me-page'); if (el) el.innerHTML = '<div class="empty">' + esc(e.offline ? 'My day needs internet.' : e.message) + '</div>'; });
+  }
+
+  // ---- Clients: calls to make, and the client list
+  function renderClients() {
+    var tab = S.clientTab || 'calls';
+    var callTab = S.callTab || 'due';
+    $('#view').innerHTML = '<div class="page"><div class="page-head"><h1>' + (isExec() ? 'My clients' : 'Clients') + '</h1><div class="spacer"></div>' +
+      (isManager() && tab !== 'calls' && tab !== 'clients' ? '<select class="input" id="cl-exec" style="width:auto"><option value="">Everyone</option>' + (S.execs || []).map(function (x) { return '<option value="' + x.id + '"' + (String(S.clientExec) === String(x.id) ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') + '</select>' : '') + '</div>' +
+      '<div class="tabs-scroll">' + [['calls', '📞 Calls'], ['clients', '👥 Clients'], ['leads', '🌱 Leads'], ['quotes', '📄 Quotes'], ['money', '💰 Money'], ['visits', '📍 Visits'], ['catalog', '📚 Catalogue']].map(function (x) { return '<button data-act="cl-tab" data-t="' + x[0] + '" class="' + (tab === x[0] ? 'active' : '') + '">' + x[1] + '</button>'; }).join('') + '</div>' +
+      (tab === 'leads' ? leadsHead() : tab === 'quotes' ? quotesHead() : tab === 'money' ? '<div class="page-head" style="margin-top:-4px"><div class="seg">' + [['open', 'To collect'], ['paid', 'Paid']].map(function (x) { return '<button data-act="due-tab" data-t="' + x[0] + '" class="' + ((S.dueTab || 'open') === x[0] ? 'active' : '') + '">' + x[1] + '</button>'; }).join('') + '</div></div>' :
+       tab === 'catalog' ? '<div class="page-head" style="margin-top:-4px"><p class="muted grow" style="margin:0">Pick products and send the client a link with photos and prices (their agreed price if saved). It opens as a page and a PDF.</p><button class="btn gold" data-act="cat-new">+ New catalogue</button></div>' :
+       tab === 'visits' ? '<div class="page-head" style="margin-top:-4px"><p class="muted grow" style="margin:0">Check-ins of the last 7 days, with time, place and notes.</p>' + (isExec() ? '<button class="btn gold" data-act="ci-open">📍 Check in</button>' : '') + '</div>' :
+      tab === 'calls' ? '<div class="page-head" style="margin-top:-4px"><div class="seg">' + [['due', 'Today'], ['later', 'Later'], ['done', 'Done']].map(function (x) {
+        return '<button data-act="call-tab" data-t="' + x[0] + '" class="' + (callTab === x[0] ? 'active' : '') + '">' + x[1] + '</button>';
+      }).join('') + '</div>' + (isManager() ? '<select class="input" id="cl-owner" style="width:auto"><option value="">Everyone’s calls</option>' + [{ id: S.user.id, name: 'My calls' }].concat(S.execs || []).map(function (x) { return '<option value="' + x.id + '"' + (String(S.callOwner || '') === String(x.id) ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') + '</select>' : '') +
+        '<div class="spacer"></div><button class="btn gold" data-act="fu-new">+ New call</button></div>' :
+        '<div class="page-head" style="margin-top:-4px"><label class="search grow">' + ICON.search + '<input class="input" id="cl-q" type="search" placeholder="Search name, mobile or area" value="' + esc(S.clientQ || '') + '"></label>' +
+        (isManager() ? '<select class="input" id="cl-exec" style="width:auto"><option value="">All clients</option><option value="none"' + (S.clientExec === 'none' ? ' selected' : '') + '>Not given to anyone</option>' + (S.execs || []).map(function (x) { return '<option value="' + x.id + '"' + (String(S.clientExec) === String(x.id) ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') + '</select>' : '') +
+        '<select class="input" id="cl-area" style="width:auto"><option value="">All areas</option></select>' +
+        (isManager() ? '<button class="btn" data-act="cl-area-give">Give an area to…</button>' : '') + '<button class="btn gold" data-act="cl-new">+ New client</button></div>') +
+      '<div id="cl-body"><div class="status-line"><span class="spinner"></span> Loading…</div></div></div>';
+    if ($('#cl-owner')) $('#cl-owner').addEventListener('change', function (e) { S.callOwner = e.target.value; loadClients(); });
+    if ($('#cl-exec')) $('#cl-exec').addEventListener('change', function (e) { S.clientExec = e.target.value; loadClients(); });
+    if ($('#cl-area')) $('#cl-area').addEventListener('change', function (e) { S.clientArea = e.target.value; loadClients(); });
+    var qt = null;
+    if ($('#cl-q')) $('#cl-q').addEventListener('input', function (e) { S.clientQ = e.target.value; clearTimeout(qt); qt = setTimeout(loadClients, 300); });
+    if ($('#ld-q')) $('#ld-q').addEventListener('input', function (e) { S.leadQ = e.target.value; clearTimeout(qt); qt = setTimeout(loadClients, 300); });
+    loadClients();
+  }
+  function loadClients() {
+    var el = function () { return $('#cl-body'); };
+    var fail = function (e) { if (el()) el().innerHTML = '<div class="empty">' + esc(e.offline ? 'Needs internet.' : e.message) + '</div>'; };
+    var ct = S.clientTab || 'calls';
+    if (ct === 'leads') { loadLeads(el); return; }
+    if (ct === 'quotes') { loadQuotes(el); return; }
+    if (ct === 'money') { loadDues(el); return; }
+    if (ct === 'visits') { loadVisits(el); return; }
+    if (ct === 'catalog') { loadCatalogs(el); return; }
+    if ((S.clientTab || 'calls') === 'calls') {
+      var tab = S.callTab || 'due';
+      api('followups', { query: '&tab=' + tab + (S.callOwner ? '&owner=' + S.callOwner : '') }).then(function (d) {
+        if (!el()) return;
+        var list = d.followups, showOwner = isManager() && !S.callOwner;
+        el().innerHTML = list.length ? '<div class="calls">' + list.map(function (f) { return callCard(f, showOwner); }).join('') + '</div>' :
+          '<div class="empty"><div class="big">' + (tab === 'due' ? 'No calls to make today 👍' : tab === 'later' ? 'Nothing planned' : 'No calls done yet') + '</div>' +
+          (tab === 'done' ? '' : 'After a sale, press <b>📞 Call this customer later</b>, or tap <b>+ New call</b>.') + '</div>';
+        if (tab === 'due') { S.callsDue = list.length; updateCallCount(); }
+      }).catch(fail);
+    } else {
+      api('clients', { query: '&q=' + encodeURIComponent(S.clientQ || '') + '&exec=' + encodeURIComponent(S.clientExec || '') + '&area=' + encodeURIComponent(S.clientArea || '') }).then(function (d) {
+        if (!el()) return;
+        S._areas = d.areas;
+        var sel = $('#cl-area');
+        if (sel) sel.innerHTML = '<option value="">All areas</option>' + d.areas.map(function (a) { return '<option' + (a === S.clientArea ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('');
+        el().innerHTML = d.clients.length ? '<div class="table-wrap"><table class="tbl"><thead><tr><th>Client</th><th class="hide-sm">Area</th>' + (isManager() ? '<th>Sales executive</th>' : '') + '<th class="hide-sm">Last bought</th><th class="r">Spent</th></tr></thead><tbody>' +
+          d.clients.map(function (c) {
+            return '<tr class="click" data-act="cl-open" data-id="' + c.id + '"><td><b>' + esc(titleCase(c.name) || 'No name') + '</b>' + (c.calls ? ' <span class="badge low plain">📞 ' + c.calls + ' call' + (c.calls === 1 ? '' : 's') + '</span>' : '') + (c.prices ? ' <span class="badge plain">💲 ' + c.prices + ' price' + (c.prices === 1 ? '' : 's') + '</span>' : '') +
+              '<div class="small muted">' + esc(c.phone || c.email) + '<span class="show-sm">' + (c.area ? ' · ' + esc(c.area) : '') + '</span></div></td>' +
+              '<td class="hide-sm">' + (esc(c.area) || '<span class="muted">—</span>') + '</td>' +
+              (isManager() ? '<td>' + (c.exec_name ? esc(c.exec_name) : '<span class="muted">Nobody</span>') + '</td>' : '') +
+              '<td class="hide-sm">' + (c.last_sale ? esc(ago(c.last_sale)) : '<span class="muted">Never</span>') + '</td><td class="r num">' + money(c.spend) + '</td></tr>';
+          }).join('') + '</tbody></table></div><p class="small muted">' + d.clients.length + ' client' + (d.clients.length === 1 ? '' : 's') + '. Tap one to see their prices, calls and purchases.</p>' :
+          '<div class="empty"><div class="big">No clients yet</div>' + (isExec() ? 'Clients you sell to become yours. The manager can also give you clients.' : 'Clients are saved when a sale has a customer mobile.') + '</div>';
+      }).catch(fail);
+    }
+  }
+  function clientModal(id, c) {
+    if (!c) {
+      openModal('Client', '<div class="status-line"><span class="spinner"></span> Loading…</div>');
+      api('client_get', { query: '&id=' + id }).then(function (d) { clientModal(id, d.client); }).catch(function (e) { setModalBody('<p class="err">' + esc(e.message) + '</p>'); });
+      return;
+    }
+    S._client = c;
+    var isNew = !c.id, sp = splitPhone(c.phone || '');
+    var body = '<div class="err m-err hidden"></div>' +
+      (isNew ? '' : '<div class="call-btns" style="margin:0 0 14px">' + (c.phone ? '<a class="btn gold" href="' + esc(telLink(c.phone)) + '">📞 Call</a><a class="btn" target="_blank" rel="noopener" href="' + esc(waLink(c.phone)) + '">WhatsApp</a>' : '') +
+        '<button class="btn" data-act="cl-sell">🛍 Sell to this client</button><button class="btn" data-act="cl-call">+ Call later</button><button class="btn" data-act="cl-checkin">📍 Check in</button><button class="btn" data-act="cl-owes">💰 Owes money</button><button class="btn" data-act="cl-catalog">📚 Send catalogue</button></div><div id="cl-dues"></div>') +
+      '<form id="cl-form">' +
+      '<label class="field"><span>Name</span><input class="input cap" name="name" autocapitalize="characters" value="' + esc(c.name || '') + '"' + (isNew ? ' autofocus' : '') + '></label>' +
+      '<label class="field"><span>Mobile</span><div class="phone-row"><select class="input cc" name="cc">' + ccOptions(sp.iso) + '</select><input class="input" name="phone" type="tel" inputmode="tel" value="' + esc(sp.num) + '"></div></label><div class="grid2">' +
+      '<label class="field"><span>Area / location</span><input class="input" name="area" list="area-list" placeholder="e.g. Edappally" value="' + esc(c.area || '') + '"><datalist id="area-list">' + (S._areas || []).map(function (a) { return '<option value="' + esc(a) + '">'; }).join('') + '</datalist></label>' +
+      (isManager() ? '<label class="field"><span>Sales executive</span><select class="input" name="exec_id"><option value="0">Nobody</option>' + (S.execs || []).map(function (x) { return '<option value="' + x.id + '"' + (c.exec_id === x.id ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('') + '</select></label>' :
+        '<div class="field"><span>Sales executive</span><div class="muted" style="padding:10px 0">' + esc(c.exec_name || (isExec() ? S.user.name : 'Nobody')) + '</div></div>') +
+      '</div><div class="modal-foot" style="margin-top:0"><button class="btn" type="button" data-act="modal-close">Close</button><button class="btn gold" type="submit">Save client</button></div></form>';
+    if (!isNew) {
+      body += '<div class="client-more"><h3 class="set-h">Prices agreed with this client</h3>' + (c.prices_list.length ? c.prices_list.map(function (p) {
+        return '<div class="list-row"><span>' + esc(shortName(p.name)) + ' <span class="muted">' + esc(p.variant) + '</span><div class="small muted">by ' + esc(p.by || '') + ' · ' + esc(ago(p.updated_at)) + '</div></span>' +
+          '<span class="row"><span class="num"><s class="muted">' + money(p.list) + '</s> <b>' + money(p.price) + '</b></span>' + (canDeal() ? '<button class="btn sm ghost" data-act="cl-price-del" data-pid="' + p.product_id + '" aria-label="Remove price">✕</button>' : '') + '</span></div>';
+      }).join('') : '<p class="small muted">None yet. At the till, tap the price in the bag to set this client’s price.</p>') +
+        '<h3 class="set-h">Calls</h3>' + (c.calls_list.length ? c.calls_list.map(function (f) { return '<div class="list-row"><span>' + esc(f.reason || 'Call') + '<div class="small muted">' + esc(f.owner_name) + (f.outcome ? ' · ' + esc(f.outcome) : '') + '</div></span>' + dueLabel(f) + '</div>'; }).join('') : '<p class="small muted">No calls planned.</p>') +
+        '<h3 class="set-h">Purchases</h3>' + (c.sales.length ? c.sales.map(function (s) { return '<div class="list-row"><span><b>' + esc(s.receipt_no) + '</b> <span class="small muted">' + esc(niceDate(s.created_at)) + (s.exec_name ? ' · ' + esc(s.exec_name) : '') + '</span></span><span class="num">' + money(s.total) + '</span></div>'; }).join('') : '<p class="small muted">Nothing bought yet.</p>') +
+        (c.feedback.length ? '<h3 class="set-h">How they felt</h3>' + c.feedback.map(function (f) { return '<div class="list-row"><span>' + FACES[f.rating - 1][1] + ' ' + esc(f.comment || FACES[f.rating - 1][2]) + '</span><span class="small muted">' + esc(ago(f.created_at)) + '</span></div>'; }).join('') : '') + '</div>';
+    }
+    var title = isNew ? 'New client' : (titleCase(c.name) || c.phone || 'Client');
+    if (!isNew && (isExec() || isManager())) setTimeout(function () { api('f_dues', { query: '&customer=' + c.id }).then(function (d) { var b = $('#cl-dues'); if (b && d.dues.length) { S._dues = d.dues; b.innerHTML = '<div class="calls" style="margin-bottom:12px">' + d.dues.map(dueCard).join('') + '</div>'; } }).catch(function () {}); }, 0);
+    if (modalState) { $('.modal-head h2', modalState.el) && ($('.modal-head h2', modalState.el).textContent = title); setModalBody(body); } else openModal(title, body);
+    $('#cl-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var f = e.target, b = $('[type=submit]', f); b.disabled = true;
+      var data = { id: c.id || 0, name: titleCase(f.name.value), phone: joinPhone(f.cc.value, f.phone.value), area: f.area.value.trim() };
+      if (f.exec_id) data.exec_id = parseInt(f.exec_id.value, 10);
+      api('client_save', { body: data }).then(function (d) { toast('Client saved.'); clientModal(d.client.id, d.client); if (S.view === 'clients') loadClients(); })
+        .catch(function (er) { b.disabled = false; modalErr(er.message); });
+    });
+  }
+  function areaGiveModal() {
+    openModal('Give an area to a sales executive', '<div class="err m-err hidden"></div><p class="small muted" style="margin-top:0">Every client in that area becomes the executive’s client. They see them under My clients.</p>' +
+      '<label class="field"><span>Area</span><select class="input" id="ag-area">' + (S._areas || []).map(function (a) { return '<option>' + esc(a) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="field"><span>Sales executive</span><select class="input" id="ag-exec">' + (S.execs || []).map(function (x) { return '<option value="' + x.id + '">' + esc(x.name) + (x.area ? ' (' + esc(x.area) + ')' : '') + '</option>'; }).join('') + '<option value="0">Nobody</option></select></label>' +
+      '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold" data-act="ag-save">Give area</button></div>');
+  }
+
+  // ---- Team → Sales executives (managers)
+  function execTeamHtml(d) {
+    var best = 0; d.execs.forEach(function (x) { best = Math.max(best, x.total); });
+    var tot = 0, com = 0, off = 0; d.execs.forEach(function (x) { tot += x.total; com += x.commission; off += x.deal_off; });
+    return '<div class="page-head"><p class="muted grow" style="margin:0">Each sales executive sells, sets their own client prices, asks for feedback and calls clients back. Tap a person to see their day.</p><div class="row" style="flex-wrap:wrap"><button class="btn" data-act="rules-open">💲 Commission &amp; price limits</button><button class="btn" data-act="po-open">💰 Payout sheet</button><button class="btn" data-act="sum-open">📊 Daily summary</button><button class="btn gold" data-act="u-new-exec">+ Add sales executive</button></div></div>' +
+      '<div class="kpis"><div class="kpi gold"><div class="k-label">Sold by executives</div><div class="k-val num">' + inr(tot) + '</div></div>' +
+      '<div class="kpi"><div class="k-label">Commission to pay</div><div class="k-val num">' + inr(com) + '</div></div>' +
+      '<div class="kpi' + (off ? ' low' : '') + '"><div class="k-label">Given below list price</div><div class="k-val num">' + inr(off) + '</div></div></div>' +
+      (d.execs.length ? '<div class="people">' + d.execs.map(function (x, i) {
+        var pct = x.month_target ? Math.min(100, Math.round(x.month_total * 100 / x.month_target)) : 0;
+        return '<div class="person' + (x.active ? '' : ' off') + '"><button class="person-main" data-act="exec-day" data-id="' + x.id + '"><div class="row"><span class="rank">' + (i + 1) + '</span><span class="avatar lg">' + esc(initials(x.name)) + '</span><div class="grow"><b>' + esc(x.name) + '</b>' +
+          '<div class="small muted">' + esc(x.area || 'No area set') + ' · ' + x.commission_pct + '% commission · ' + (x.max_below_pct == null ? 'no price limit' : 'up to ' + x.max_below_pct + '% below list') + '</div>' +
+          '<span class="dot-status ' + (x.online ? 'on' : '') + '">' + (x.online ? 'Active now' : 'Last seen ' + esc(ago(x.last_seen))) + '</span></div></div>' +
+          '<div class="p-total num">' + inr(x.total) + '</div><div class="bar" style="margin:6px 0 10px"><i style="width:' + (best ? Math.max(2, x.total / best * 100) : 0) + '%"></i></div>' +
+          '<div class="p-stats"><span><b>' + x.sales + '</b> sales</span><span><b class="num">' + money(x.commission) + '</b> commission</span><span><b>' + x.clients + '</b> client' + (x.clients === 1 ? '' : 's') + '</span>' +
+          '<span>' + stars(x.rating) + ' <span class="small">(' + x.ratings + ')</span></span>' +
+          '<span' + (x.deals ? ' class="warn"' : '') + '><b>' + x.deals + '</b> own prices' + (x.deal_off ? ' (−' + money(x.deal_off) + ')' : '') + '</span>' +
+          '<span><b>' + x.calls_done + '</b> calls done</span><span' + (x.calls_overdue ? ' class="bad"' : '') + '><b>' + x.calls_open + '</b> calls due' + (x.calls_overdue ? ', ' + x.calls_overdue + ' late' : '') + '</span></div>' +
+          (x.month_target ? '<div class="small muted" style="margin-top:10px">Month target ' + inr(x.month_target) + ' · <b>' + pct + '%</b> done</div><div class="tbar sm"><i style="width:' + Math.max(2, pct) + '%"></i></div>' : '<div class="small muted" style="margin-top:10px">No monthly target set</div>') +
+          '</button><div class="row" style="margin-top:10px;justify-content:flex-end;flex-wrap:wrap"><button class="btn sm gold" data-act="route-open" data-id="' + x.id + '">📍 Map today</button><button class="btn sm" data-act="u-edit-exec" data-id="' + x.id + '">Edit commission, target, area</button></div></div>';
+      }).join('') + '</div>' : '<div class="empty"><div class="big">No sales executives yet</div>Press <b>+ Add sales executive</b>.</div>') +
+      '<div class="cards2"><div class="card"><h3>Sold below list price</h3>' + (d.deals.length ? d.deals.map(function (x) {
+        return '<div class="list-row"><span>' + esc(shortName(x.name)) + ' <span class="muted">' + esc(x.variant) + '</span>' + (Number(x.qty) > 1 ? ' ×' + x.qty : '') + '<div class="small muted">' + esc(x.exec_name || 'No executive') + ' · ' + esc(titleCase(x.customer_name || '') || 'Walk-in') + ' · ' + esc(x.receipt_no) + '</div></span>' +
+          '<span class="num"><s class="muted">' + money(x.list_price) + '</s> <b>' + money(x.price) + '</b></span></div>';
+      }).join('') : '<p class="muted">Every sale was at list price or above.</p>') + '</div>' +
+      '<div class="card"><h3>What customers said</h3>' + (d.feedback.length ? d.feedback.map(function (f) {
+        var fc = FACES[(f.rating || 3) - 1];
+        return '<div class="list-row"><span>' + fc[1] + ' <b>' + esc(f.comment || fc[2]) + '</b><div class="small muted">' + esc(titleCase(f.customer_name || '') || 'Customer') + ' · ' + esc(f.exec_name || f.by_name) + ' · ' + esc(ago(f.created_at)) + '</div></span></div>';
+      }).join('') : '<p class="muted">No feedback for these dates.</p>') + '</div></div>';
   }
 
   // ---------------------------------------------------------------- user menu
@@ -1621,7 +2843,7 @@
     var m = document.createElement('div');
     m.className = 'menu';
     m.style.top = Math.max(r.bottom + 6, 8) + 'px'; m.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
-    m.innerHTML = '<div class="m-head"><b>' + esc(S.user.name) + '</b><div class="small muted">' + (isManager() ? 'Manager' : 'Staff') + ' · ' + esc(S.user.username.toUpperCase()) + '</div></div>' +
+    m.innerHTML = '<div class="m-head"><b>' + esc(S.user.name) + '</b><div class="small muted">' + roleName(S.user.role) + ' · ' + esc(S.user.username.toUpperCase()) + '</div></div>' +
       '<div class="m-label">Appearance</div><div class="seg">' + [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']].map(function (o) {
         return '<button data-act="theme-set" data-t="' + o[0] + '" class="' + (themeChoice() === o[0] ? 'active' : '') + '">' + o[1] + '</button>';
       }).join('') + '</div>' +
@@ -1764,7 +2986,7 @@
     if (!el || el.disabled) return;
     var act = el.getAttribute('data-act'), id = parseInt(el.getAttribute('data-id'), 10);
     switch (act) {
-      case 'nav': closeMenu(); if (el.getAttribute('data-tab')) S.teamTab = el.getAttribute('data-tab'); S.view = el.getAttribute('data-view'); S.cartOpen = false; renderView(); if (S.view === 'sell' || S.view === 'stock') refreshProducts(); break;
+      case 'nav': closeMenu(); closeModal(); if (el.getAttribute('data-tab')) S.teamTab = el.getAttribute('data-tab'); if (el.getAttribute('data-ctab')) S.clientTab = el.getAttribute('data-ctab'); S.view = el.getAttribute('data-view'); S.cartOpen = false; renderView(); if (S.view === 'sell' || S.view === 'stock') refreshProducts(); break;
       case 'net':
         if (S.online && S.queue.length) syncQueue();
         toast(S.online ? (S.queue.length ? 'Uploading waiting sales…' : 'Connected. Everything is up to date.') : 'Offline. Cash, UPI and card-machine sales are saved on this device and upload when internet is back.');
@@ -2006,10 +3228,12 @@
         if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) { modalErr('That email does not look right.'); break; }
         if (!ph && !em) { modalErr('Add a mobile number or an email for the customer.'); break; }
         var f = S._found;
-        S.customer = { phone: ph, name: nm, email: em, tier: f ? f.tier : null };
-        closeModal(); renderCart(); break;
+        S.customer = { phone: ph, name: nm, email: em, tier: f ? f.tier : null, prices: f && f.prices ? f.prices : null, exec_id: f ? f.exec_id : null };
+        if (!isExec() && f && f.exec_id && !S.exec && execById(f.exec_id)) S.exec = f.exec_id;
+        applyClientPrices();
+        closeModal(); updateTileCounts(); renderCart(); break;
       }
-      case 'c-remove': S.customer = null; closeModal(); renderCart(); break;
+      case 'c-remove': S.customer = null; applyClientPrices(); closeModal(); renderCart(); break;
       case 'd-type': {
         var t = el.getAttribute('data-t');
         $$('[data-act=d-type]').forEach(function (b) { b.classList.toggle('active', b === el); });
@@ -2151,6 +3375,278 @@
         loadReport(); break;
       }
       // staff
+      // ---- sales executives
+      case 'deal': dealModal(id); break;
+      case 'deal-quick': $('#deal-in').value = el.getAttribute('data-v'); $('#deal-in').dispatchEvent(new Event('input')); break;
+      case 'deal-save': {
+        var dl = S.cart.filter(function (c) { return c.product_id === id; })[0], dp = productById(id), dv = $('#deal-in').value;
+        if (!dl || !dp) { closeModal(); break; }
+        if (dv === '' || toFils(dv) < 0) { modalErr('Type the price.'); break; }
+        var df = toFils(dv);
+        if (df === dp.price) { dl.deal = null; dl.dealSrc = null; } else { dl.deal = df; dl.dealSrc = 'manual'; }
+        closeModal(); renderCart(); toast(df === dp.price ? 'Back to list price.' : 'Price set: ' + inr(df) + ' each.');
+        break;
+      }
+      case 'soldby': soldByModal(); break;
+      case 'deal-ask': {
+        var ap = productById(id), av = toFils($('#deal-in').value);
+        if (!ap) break;
+        el.disabled = true;
+        api('price_ask', { body: { product_id: id, price: av, customer_name: S.customer ? S.customer.name : '', customer_phone: S.customer ? S.customer.phone : '' } }).then(function (d) {
+          setModalBody('<div class="ask-wait" id="ask-wait"><div class="spinner big-spin"></div><div class="fb-q">Waiting for the manager…</div>' +
+            '<p class="muted"><b>' + esc(shortName(ap.name)) + ' ' + esc(ap.variant) + '</b> at <b class="num">' + inr(av) + '</b> (list ' + inr(ap.price) + ')</p>' +
+            '<p class="small muted">The manager sees Allow / Refuse at the top of their screen. This changes by itself when they answer.</p></div>' +
+            '<div class="modal-foot"><button class="btn" data-act="modal-close">Close</button></div>');
+          askWait(d.id, id, av);
+        }).catch(function (er) { el.disabled = false; modalErr(er.offline ? 'Needs internet to ask the manager.' : er.message); });
+        break;
+      }
+      case 'ask-yes': case 'ask-no':
+        el.disabled = true;
+        api('price_decide', { body: { id: id, approve: act === 'ask-yes' ? 1 : 0 } }).then(function () { toast(act === 'ask-yes' ? '✓ Price allowed.' : 'Price refused.'); checkPriceAsks(); })
+          .catch(function (er) { toast(er.message, true); checkPriceAsks(); });
+        break;
+      case 'rules-open': rulesModal(); break;
+      case 'rules-save': {
+        var items = $$('.rule-row').map(function (r) {
+          return { id: parseInt(r.getAttribute('data-id'), 10), com_kind: $('.r-kind', r).value, com_val: $('.r-com', r).value, max_below_pct: $('.r-lim', r).value };
+        });
+        el.disabled = true;
+        api('product_rules_save', { body: { items: items } }).then(function () { closeModal(); toast('Saved. New sales use these rules.'); refreshProducts(); })
+          .catch(function (er) { el.disabled = false; modalErr(er.message); });
+        break;
+      }
+      case 'soldby-pick': S.exec = id || null; closeModal(); renderCart(); break;
+      case 'fb-rate': {
+        S._fbRating = parseInt(el.getAttribute('data-r'), 10);
+        $$('.face').forEach(function (b) { b.classList.toggle('picked', b === el); });
+        sendFeedback('').then(function () { feedbackMore(S._fbRating); }).catch(function (er) { toast(er.offline ? 'Needs internet.' : er.message, true); });
+        break;
+      }
+      case 'fb-tag': { el.classList.toggle('active'); var nt = $('#fb-note'), tg = el.textContent; if (el.classList.contains('active')) nt.value = (nt.value ? nt.value + ', ' : '') + tg; else nt.value = nt.value.split(', ').filter(function (x) { return x !== tg; }).join(', '); break; }
+      case 'fb-save': sendFeedback($('#fb-note').value.trim()).then(function () { $('#fb-more').innerHTML = '<div class="small ok-text">✓ Thank you — feedback saved.</div>'; }).catch(function (er) { toast(er.message, true); }); break;
+      case 'fu-from-sale': {
+        var rs = currentReceipt || {};
+        var pre = { sale_id: rs.id, customer_id: rs.customer_id, name: rs.customer_name || '', phone: rs.customer_phone || '', exec_id: rs.exec_id };
+        S._afterCall = function () { doneScreen(rs); };
+        callModal(pre); break;
+      }
+      case 'fu-new': S._afterCall = null; callModal({}); break;
+      case 'cl-call': { var cc = S._client || {}; S._afterCall = function () { clientModal(cc.id); }; callModal({ customer_id: cc.id, name: cc.name, phone: cc.phone, exec_id: cc.exec_id }); break; }
+      case 'fu-when': $('#fu-due').value = el.getAttribute('data-v'); $('#fu-due').dispatchEvent(new Event('change')); break;
+      case 'fu-why': { var rr = $('#fu-reason'); rr.value = rr.value ? rr.value + ', ' + el.textContent : el.textContent; break; }
+      case 'fu-save': {
+        var pr0 = S._fuPre || {}, body = { id: pr0.id || 0, customer_id: pr0.customer_id || 0, sale_id: pr0.sale_id || 0, due: $('#fu-due').value, reason: $('#fu-reason').value.trim() };
+        if ($('#fu-phone')) { body.phone = joinPhone($('#fu-cc').value, $('#fu-phone').value); body.name = titleCase($('#fu-name').value); if ($('#fu-phone').value.replace(/\D/g, '').length < 8) { modalErr('Type the customer’s full mobile number.'); break; } }
+        else if (!pr0.customer_id && pr0.phone) { body.phone = pr0.phone; body.name = pr0.name; }
+        if ($('#fu-owner')) body.owner_id = parseInt($('#fu-owner').value, 10);
+        el.disabled = true;
+        api('followup_save', { body: body }).then(function () {
+          toast('📞 Call saved for ' + niceDate(body.due + ' 00:00:00').split(',')[0] + '.');
+          var after = S._afterCall; S._afterCall = null;
+          if (after) after(); else closeModal();
+          if (S.view === 'clients') loadClients(); else if (S.view === 'me') renderMyDay();
+          updateCallCount();
+        }).catch(function (er) { el.disabled = false; modalErr(er.message); });
+        break;
+      }
+      case 'fu-done':
+        openModal('What did they say?', '<div class="err m-err hidden"></div><input class="input" id="fr-note" maxlength="200" placeholder="e.g. Coming on Saturday" autofocus style="margin-bottom:14px">' +
+          '<label class="check"><input type="checkbox" id="fr-again"> Call them again</label><div id="fr-when" class="hidden"><div class="chips wrap" style="margin:6px 0 8px">' + [[1, 'Tomorrow'], [3, 'In 3 days'], [7, 'Next week'], [30, 'In a month']].map(function (w) { return '<button class="chip" data-act="fr-day" data-v="' + addDays(w[0]) + '">' + w[1] + '</button>'; }).join('') + '</div><input class="input" type="date" id="fr-due" value="' + addDays(7) + '"></div>' +
+          '<div class="modal-foot"><button class="btn" data-act="modal-close">Cancel</button><button class="btn gold big" data-act="fr-save" data-id="' + id + '">✓ Save</button></div>');
+        $('#fr-again').addEventListener('change', function (e2) { $('#fr-when').classList.toggle('hidden', !e2.target.checked); });
+        break;
+      case 'fr-day': $('#fr-due').value = el.getAttribute('data-v'); $$('[data-act=fr-day]').forEach(function (b) { b.classList.toggle('active', b === el); }); break;
+      case 'fr-save': {
+        var fnote = $('#fr-note').value.trim(), again = $('#fr-again').checked, fdue = $('#fr-due').value;
+        el.disabled = true;
+        api('followup_result', { body: { id: id, result: 'done', note: fnote, again_due: again ? fdue : '' } })
+          .then(function () { closeModal(); toast(again ? '✓ Done. Next call saved.' : '✓ Done.'); if (S.view === 'clients') loadClients(); else if (S.view === 'me') renderMyDay(); updateCallCount(); })
+          .catch(function (er) { el.disabled = false; modalErr(er.message); });
+        break;
+      }
+      case 'fu-noans': case 'fu-lost': case 'fu-reopen': {
+        var res = act === 'fu-noans' ? 'no_answer' : act === 'fu-lost' ? 'not_interested' : 'reopen';
+        el.disabled = true;
+        api('followup_result', { body: { id: id, result: res } }).then(function () {
+          toast(res === 'no_answer' ? 'No answer — moved to tomorrow.' : res === 'reopen' ? 'Back on today’s calls.' : 'Closed: not interested.');
+          if (S.view === 'clients') loadClients(); else if (S.view === 'me') renderMyDay(); updateCallCount();
+        }).catch(function (er) { el.disabled = false; toast(er.message, true); });
+        break;
+      }
+      case 'cl-tab': S.clientTab = el.getAttribute('data-t'); renderClients(); break;
+      case 'call-tab': S.callTab = el.getAttribute('data-t'); renderClients(); break;
+      case 'cl-open': closeModal(); clientModal(id); break;
+      case 'cl-new': clientModal(0, { id: 0, name: '', phone: '', area: S.clientArea || '', exec_id: null }); break;
+      case 'cl-sell': {
+        var sc = S._client; if (!sc) break;
+        api('customer', { query: '&phone=' + encodeURIComponent(sc.phone || '') }).then(function (d) {
+          var cu = d.customer || {};
+          S.customer = { phone: sc.phone, name: titleCase(sc.name), email: sc.email || '', tier: cu.tier || null, prices: cu.prices || null, exec_id: cu.exec_id || null };
+          if (!isExec() && cu.exec_id && execById(cu.exec_id)) S.exec = cu.exec_id;
+          applyClientPrices(); closeModal(); S.view = 'sell'; renderView(); toast('Selling to ' + titleCase(sc.name || sc.phone) + '.');
+        }).catch(function (er) { toast(er.message, true); });
+        break;
+      }
+      case 'cl-price-del': {
+        var pc = S._client;
+        api('client_price_delete', { body: { customer_id: pc.id, product_id: parseInt(el.getAttribute('data-pid'), 10) } }).then(function (d) { toast('Price removed. List price from now on.'); clientModal(pc.id, d.client); }).catch(function (er) { modalErr(er.message); });
+        break;
+      }
+      case 'cl-area-give': if (!(S._areas || []).length) { toast('No areas yet. Open a client and type their area first.', true); break; } areaGiveModal(); break;
+      case 'ag-save': {
+        var ga = $('#ag-area').value, ge = parseInt($('#ag-exec').value, 10);
+        api('client_assign', { body: { area: ga, exec_id: ge } }).then(function (r) { closeModal(); toast(r.changed + ' client' + (r.changed === 1 ? '' : 's') + ' in ' + ga + ' given to ' + (execById(ge) ? execById(ge).name : 'nobody') + '.'); loadClients(); }).catch(function (er) { modalErr(er.message); });
+        break;
+      }
+      case 'chat-with': S.chatWith = id; $$('.chat-person').forEach(function (b) { b.classList.toggle('active', b === el); }); renderChatMain(); break;
+      case 'chat-back': S.chatWith = null; renderChatMain(); loadChatList(); break;
+      case 'chat-send': chatSend(); break;
+      case 'chat-quick': chatSend(el.textContent); break;
+      case 'chat-attach': chatAttachModal('client'); break;
+      case 'chat-att-tab': chatAttachModal(el.getAttribute('data-t')); break;
+      case 'chat-att-pick': S.chatAtt = { kind: el.getAttribute('data-k'), id: id, label: el.getAttribute('data-l') }; closeModal(); chatAttShow(); if ($('#chat-in')) $('#chat-in').focus(); break;
+      case 'chat-att-x': S.chatAtt = null; chatAttShow(); break;
+      case 'chat-exec': S.chatWith = id; S.view = 'chat'; renderView(); break;
+      case 'route-open': closeModal(); routeMap(id, el.getAttribute('data-day') || null); break;
+      case 'map-day': if (S._map) { var md = new Date(S._map.day + 'T12:00:00'); md.setDate(md.getDate() + parseInt(el.getAttribute('data-d'), 10)); var mds = ymd(md); if (mds <= addDays(0)) { S._map.day = mds; loadMapDay(); } } break;
+      case 'map-pin': { var it = S._map && S._map.items[parseInt(el.getAttribute('data-i'), 10)]; if (it) { S._map.lmap.setView(it.mk.getLatLng(), 15); it.mk.openPopup(); $('#map-box').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } break; }
+      case 'punch': punch(el.getAttribute('data-d')); break;
+      case 'punch-track': LS.set('fx_track_ok_' + S.user.id, true); closeModal(); S._punchGo(true); break;
+      case 'punch-notrack': closeModal(); S._punchGo(false); break;
+      case 'punch-finger': fingerGo(); break;
+      case 'punch-reg': S._forceReg = true; el.remove(); fingerGo(); break;
+      case 'punch-selfie': selfiePunch(true); break;
+      case 'punch-send-selfie': el.disabled = true; punchSend({ how: 'selfie', photo: S._selfie }).catch(function (er) { el.disabled = false; modalErr(er.message); }); break;
+      case 'att-days': attDaysModal(id); break;
+      case 'att-hours': attHoursModal(id); break;
+      case 'att-photo': api('att_photo', { query: '&id=' + id }).then(function (d) { openModal('Selfie', (d.in ? '<p class="small muted">Punch in</p><img class="selfie-prev" src="' + d.in + '" alt="">' : '') + (d.out ? '<p class="small muted">Punch out</p><img class="selfie-prev" src="' + d.out + '" alt="">' : '')); }).catch(function (er) { toast(er.message, true); }); break;
+      case 'wh-day': el.classList.toggle('active'); break;
+      case 'wh-save':
+        api('att_hours_save', { body: { user_id: id, start: $('#wh-s').value, end: $('#wh-e').value, track_every: parseInt($('#wh-t').value, 10), days: $$('[data-act=wh-day].active').map(function (b) { return parseInt(b.getAttribute('data-v'), 10); }) } })
+          .then(function () { closeModal(); toast('Working hours saved.'); loadAttTeam(); }).catch(function (er) { modalErr(er.message); });
+        break;
+      case 'ci-open': checkinModal(null); break;
+      case 'cl-checkin': { var cc2 = S._client || {}; closeModal(); checkinModal({ customer_id: cc2.id, name: cc2.name || cc2.phone, sub: cc2.area || 'Client' }); break; }
+      case 'lead-checkin': { var lc = (S._leads || []).filter(function (x) { return x.id === id; })[0]; if (lc) checkinModal({ lead_id: lc.id, name: lc.name || lc.phone, sub: 'Lead · ' + (lc.area || '') }); break; }
+      case 'ci-pick': { var k = el.getAttribute('data-k'); S._ci = { customer_id: k === 'c' ? id : 0, lead_id: k === 'l' ? id : 0, name: el.getAttribute('data-n'), sub: el.getAttribute('data-s') || (k === 'n' ? 'Someone new' : '') }; ciWho(); break; }
+      case 'ci-change': S._ci = null; ciWho(); break;
+      case 'ci-tag': { var cn = $('#ci-note'); cn.value = cn.value ? cn.value + ', ' + el.textContent : el.textContent; break; }
+      case 'ci-save': {
+        if (!S._ci) { modalErr('Pick who you are visiting, or type a new name.'); break; }
+        el.disabled = true; el.textContent = 'Getting location…';
+        var ci = S._ci;
+        getPos(10000).then(function (pos) {
+          var body = { customer_id: ci.customer_id || 0, lead_id: ci.lead_id || 0, name: ci.name, note: $('#ci-note').value.trim() };
+          if (pos) { body.lat = pos.lat; body.lng = pos.lng; body.acc = pos.acc; }
+          return api('f_checkin', { body: body }).then(function () { closeModal(); toast('📍 Checked in at ' + titleCase(ci.name) + ', ' + niceTime(stamp()) + (pos ? '.' : ' (location was off).')); if (S.view === 'me') renderMyDay(); else if (S.view === 'clients') loadClients(); });
+        }).catch(function (er) { el.disabled = false; el.textContent = '📍 Check in now'; modalErr(er.message); });
+        break;
+      }
+      case 'lead-tab': S.leadTab = el.getAttribute('data-t'); renderClients(); break;
+      case 'lead-new': leadModal(null); break;
+      case 'lead-edit': leadModal((S._leads || []).filter(function (x) { return x.id === id; })[0]); break;
+      case 'lead-move': {
+        var ns = el.getAttribute('data-s'); el.disabled = true;
+        api('f_lead_status', { body: { id: id, status: ns } }).then(function () { toast(ns === 'won' ? '🎉 Won! They are now your client.' : ns === 'lost' ? 'Marked lost.' : ns === 'talking' ? 'Moved to Talking.' : 'Back to New.'); loadClients(); }).catch(function (er) { el.disabled = false; toast(er.message, true); });
+        break;
+      }
+      case 'quote-make': quoteMake(); break;
+      case 'qv-days': S._qDays = parseInt(el.getAttribute('data-v'), 10); $$('[data-act=qv-days]').forEach(function (b) { b.classList.toggle('active', b === el); }); break;
+      case 'qv-save': el.disabled = true; quoteSave(); break;
+      case 'q-tab': S.quoteTab = el.getAttribute('data-t'); renderClients(); break;
+      case 'q-open': { var qq = (S._quotes || []).filter(function (x) { return x.id === id; })[0]; if (qq) quoteModal(qq); break; }
+      case 'q-pdf': { var qu = S._quote; if (window.FomaxoAndroid) { window.FomaxoAndroid.openUrl(qu.url); break; } var qf = $('#qframe'); try { qf.contentWindow.focus(); qf.contentWindow.print(); } catch (e) { window.open(qu.url, '_blank', 'noopener'); } break; }
+      case 'q-print': {
+        var pq = S._quote, st0 = curStore ? curStore() : {};
+        $('#print-area').innerHTML = paperHtml({ receipt_no: pq.quote_no, created_at: pq.created_at, staff_name: pq.exec_name || S.user.name, customer_name: titleCase(pq.name || ''), customer_phone: pq.phone,
+          store_name: st0.name, store_address: st0.address, store_phone: st0.phone, subtotal: pq.subtotal, discount: pq.discount, coupon_disc: 0, vat: pq.vat, total: pq.total, receipt_url: pq.url,
+          items: pq.items.map(function (i) { return { name: i.name, variant: i.variant, qty: i.qty, price: i.price, line_total: i.price * i.qty }; }) }, pq);
+        window.print(); break;
+      }
+      case 'q-copy': { var qurl = S._quote.url; (navigator.clipboard ? navigator.clipboard.writeText(qurl) : Promise.reject()).then(function () { toast('Quotation link copied.'); }, function () { prompt('Copy this link:', qurl); }); break; }
+      case 'q-sell': quoteSell(S._quote); break;
+      case 'q-lost': case 'q-reopen': api('f_quote_status', { body: { id: S._quote.id, status: act === 'q-lost' ? 'lost' : 'open' } }).then(function () { closeModal(); toast(act === 'q-lost' ? 'Marked lost.' : 'Open again for 7 days.'); if (S.view === 'clients') loadClients(); }).catch(function (er) { toast(er.message, true); }); break;
+      case 'due-tab': S.dueTab = el.getAttribute('data-t'); renderClients(); break;
+      case 'cl-owes': { var oc = S._client; if (oc) dueNewModal(oc); break; }
+      case 'du-day': $('#du-date').value = el.getAttribute('data-v'); $$('[data-act=du-day]').forEach(function (b) { b.classList.toggle('active', b === el); }); break;
+      case 'du-save':
+        api('f_due_save', { body: { customer_id: id, amount: toFils($('#du-amt').value), due_date: $('#du-date').value, note: $('#du-note').value.trim() } })
+          .then(function () { closeModal(); toast('💰 Saved. You get a reminder when it is due.'); if (S.view === 'clients') loadClients(); else if (S.view === 'me') renderMyDay(); }).catch(function (er) { modalErr(er.message); });
+        break;
+      case 'due-paid': { var dd = (S._dues || []).filter(function (x) { return x.id === id; })[0]; if (dd) duePaidModal(dd); break; }
+      case 'dp-m': S._dpM = el.getAttribute('data-v'); $$('[data-act=dp-m]').forEach(function (b) { b.classList.toggle('active', b === el); }); break;
+      case 'dp-save':
+        api('f_due_pay', { body: { id: id, amount: toFils($('#dp-amt').value), method: S._dpM || 'cash', next_date: $('#dp-date').value } })
+          .then(function (r) { closeModal(); toast(r.paid_off ? '✓ Fully paid. Thank you!' : '✓ Saved. ' + inr(r.left) + ' still to pay.'); if (S.view === 'clients') loadClients(); else if (S.view === 'me') renderMyDay(); }).catch(function (er) { modalErr(er.message); });
+        break;
+      case 'due-remind': api('f_due_reminded', { body: { id: id } }).catch(function () {}); return;
+      case 'due-later':
+        openModal('Pay later', '<div class="chips wrap" style="margin-bottom:12px">' + [[1, 'Tomorrow'], [3, 'In 3 days'], [7, 'Next week']].map(function (w) { return '<button class="chip" data-act="dl-pick" data-id="' + id + '" data-v="' + addDays(w[0]) + '">' + w[1] + '</button>'; }).join('') + '</div>');
+        break;
+      case 'dl-pick': api('f_due_later', { body: { id: id, due_date: el.getAttribute('data-v') } }).then(function () { closeModal(); toast('Moved.'); if (S.view === 'clients') loadClients(); else if (S.view === 'me') renderMyDay(); }).catch(function (er) { toast(er.message, true); }); break;
+      case 'po-open': payoutModal(); break;
+      case 'lv-open': leaveModal(); break;
+      case 'lv-kind': S._lvKind = el.getAttribute('data-v'); $$('[data-act=lv-kind]').forEach(function (b) { b.classList.toggle('active', b === el); }); $('#lv-to-f').classList.toggle('hidden', S._lvKind === 'half'); break;
+      case 'lv-save':
+        api('x_leave_save', { body: { kind: S._lvKind, from: $('#lv-from').value, to: S._lvKind === 'half' ? $('#lv-from').value : $('#lv-to').value, reason: $('#lv-why').value.trim() } })
+          .then(function () { toast('🌴 Sent. Your manager will approve it.'); $('#lv-why').value = ''; loadMyLeaves(); if (S.view === 'me') loadAtt(); }).catch(function (er) { modalErr(er.message); });
+        break;
+      case 'lv-cancel': api('x_leave_cancel', { body: { id: id } }).then(function () { loadMyLeaves(); if (S.view === 'me') loadAtt(); }).catch(function (er) { toast(er.message, true); }); break;
+      case 'lv-ok': decide('lv', id, 'approved'); break;
+      case 'lv-no': decide('lv', id, 'rejected'); break;
+      case 'lv-undo': decide('lv', id, 'pending'); break;
+      case 'lv-all': allLeavesModal(); break;
+      case 'ex-open': expenseModal(); break;
+      case 'ex-kind': S._exKind = el.getAttribute('data-v'); $$('[data-act=ex-kind]').forEach(function (b) { b.classList.toggle('active', b === el); }); $('#ex-km-f').classList.toggle('hidden', S._exKind !== 'fuel' && S._exKind !== 'travel'); break;
+      case 'ex-save':
+        el.disabled = true;
+        api('x_expense_save', { body: { kind: S._exKind, amount: toFils($('#ex-amt').value), day: $('#ex-day').value, km: parseInt($('#ex-km').value, 10) || 0, note: $('#ex-note').value.trim(), photo: S._exPhoto } })
+          .then(function () { toast('🧾 Sent. Your manager will approve it.'); expenseModal(); }).catch(function (er) { el.disabled = false; modalErr(er.message); });
+        break;
+      case 'ex-cancel': api('x_expense_cancel', { body: { id: id } }).then(loadMyExpenses).catch(function (er) { toast(er.message, true); }); break;
+      case 'ex-ok': decide('ex', id, 'approved'); break;
+      case 'ex-no': decide('ex', id, 'rejected'); break;
+      case 'ex-all': allExpensesModal(); break;
+      case 'ex-bill': api('x_expense_photo', { query: '&id=' + id }).then(function (d) { var w = window.open(''); if (w && d.photo) { w.document.title = 'Bill'; w.document.body.style.margin = '0'; w.document.body.innerHTML = '<img src="' + d.photo + '" style="max-width:100%">'; } else if (d.photo) { toast('Allow pop-ups to see the bill.', true); } }).catch(function (er) { toast(er.message, true); }); break;
+      case 'cat-new': catalogPick(null); break;
+      case 'cl-catalog': catalogPick(S._client); break;
+      case 'cat-tog': if (S._cat.picked[id]) delete S._cat.picked[id]; else S._cat.picked[id] = 1; renderCatList(); break;
+      case 'cat-all': (S._cat.shown || []).forEach(function (x) { S._cat.picked[x] = 1; }); renderCatList(); break;
+      case 'cat-save': catalogSave(); break;
+      case 'cat-open': { var cc = (S._catalogs || []).filter(function (x) { return x.id === id; })[0]; if (cc) catalogModal(cc); break; }
+      case 'cat-pdf': { var cu = S._catalog; if (window.FomaxoAndroid) { window.FomaxoAndroid.openUrl(cu.url); break; } var cf = $('#catframe'); try { cf.contentWindow.focus(); cf.contentWindow.print(); } catch (e) { window.open(cu.url, '_blank', 'noopener'); } break; }
+      case 'cat-copy': { var curl = S._catalog.url; (navigator.clipboard ? navigator.clipboard.writeText(curl) : Promise.reject()).then(function () { toast('Catalogue link copied.'); }, function () { prompt('Copy this link:', curl); }); break; }
+      case 'po-pay': {
+        var pr = (S._po || []).filter(function (x) { return x.user_id === id; })[0]; if (!pr) break;
+        openModal('Mark paid · ' + pr.name, '<div class="err m-err hidden"></div><label class="field"><span>Amount paid (₹)</span><input class="input big-in" id="pp-amt" type="number" inputmode="decimal" value="' + (pr.to_pay / 100) + '">' + (pr.expenses ? '<span class="small muted">' + money(pr.commission) + ' commission + ' + money(pr.expenses) + ' expenses</span>' : '') + '</label>' +
+          '<label class="field"><span>How (optional)</span><input class="input" id="pp-note" maxlength="100" placeholder="e.g. UPI, cash, with salary"></label>' +
+          '<div class="modal-foot"><button class="btn" data-act="po-back">Back</button><button class="btn ok-btn big" data-act="po-save" data-id="' + id + '">✓ Mark paid</button></div>');
+        break;
+      }
+      case 'po-back': payoutModal(S._poMonth); break;
+      case 'po-save': api('f_payout_mark', { body: { user_id: id, month: S._poMonth, amount: toFils($('#pp-amt').value), note: $('#pp-note').value.trim() } }).then(function () { toast('Marked paid.'); payoutModal(S._poMonth); }).catch(function (er) { modalErr(er.message); }); break;
+      case 'po-undo': api('f_payout_mark', { body: { user_id: id, month: S._poMonth, undo: 1 } }).then(function () { loadPayouts(S._poMonth); }).catch(function (er) { toast(er.message, true); }); break;
+      case 'po-csv': {
+        var rows = [['Sales executive', 'Sales', 'Sold (Rs)', 'Commission (Rs)', 'Expenses (Rs)', 'To pay (Rs)', 'Paid (Rs)', 'Paid on', 'Note']].concat((S._po || []).map(function (r) { return [r.name, r.sales, (r.total / 100).toFixed(2), (r.commission / 100).toFixed(2), (r.expenses / 100).toFixed(2), (r.to_pay / 100).toFixed(2), (r.paid / 100).toFixed(2), r.paid_at || '', r.paid_note]; }));
+        var csv = rows.map(function (r) { return r.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
+        var ca = document.createElement('a'); ca.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); ca.download = 'commission-' + S._poMonth + '.csv'; document.body.appendChild(ca); ca.click(); ca.remove();
+        break;
+      }
+      case 'sum-open': summaryModal(); break;
+      case 'sum-hide': LS.set('fx_sum_sent', addDays(0)); checkSummaryBar(); break;
+      case 'sm-copy': (navigator.clipboard ? navigator.clipboard.writeText(S._sum.text) : Promise.reject()).then(function () { toast('Copied.'); }).catch(function () { toast('Could not copy.', true); }); break;
+      case 'sm-send': {
+        var to = ($('#sm-to').value || '').replace(/\D/g, '');
+        if (to.length === 10) to = '91' + to;
+        if (to !== (S._sum.send_to || '')) api('f_summary_to', { body: { phone: to } }).catch(function () {});
+        window.open(waLink(to, S._sum.text), '_blank');
+        LS.set('fx_sum_sent', addDays(0)); checkSummaryBar();
+        break;
+      }
+      case 'exec-day': S.meUser = id; S.view = 'me'; renderView(); break;
+      case 'u-new-exec': S._newRole = 'sales'; userModal(null); break;
+      case 'u-edit-exec': api('users').then(function (d) { S._users = d.users; userModal(d.users.filter(function (u) { return u.id === id; })[0]); }).catch(function (er) { toast(er.message, true); }); break;
       case 'u-new': userModal(null); break;
       case 'u-edit': userModal((S._users || []).filter(function (u) { return u.id === id; })[0], null, el.getAttribute('data-back') ? storeById(parseInt(el.getAttribute('data-back'), 10)) : null); break;
     }

@@ -6,6 +6,7 @@ require __DIR__ . '/lib/sales.php';
 require __DIR__ . '/lib/schema.php';
 require __DIR__ . '/lib/webimport.php';
 require __DIR__ . '/lib/coupons.php';
+require __DIR__ . '/lib/execs.php';
 
 set_exception_handler(function ($e) {
     if ($e instanceof ApiError) {
@@ -70,6 +71,7 @@ function product_out($p, $map = null, $storeId = 0)
         'stock' => $storeId ? ($mine[$storeId] ?? 0) : (int) $p['stock'],
         'stocks' => (object) $mine,
         'low_at' => (int) $p['low_at'],
+        'max_below_pct' => isset($p['max_below_bp']) && $p['max_below_bp'] !== null ? ((int) $p['max_below_bp']) / 100 : null,
         'active' => (int) $p['active'],
         'updated_at' => $p['updated_at'],
     ];
@@ -83,6 +85,20 @@ function date_range()
         fail('Wrong date.');
     }
     return [$from . ' 00:00:00', $to . ' 23:59:59'];
+}
+
+if (strpos($action, 'att_') === 0) {
+    require __DIR__ . '/lib/attend.php';
+    attend_api(substr($action, 4), $b);
+}
+if (strpos($action, 'x_') === 0) {
+    require __DIR__ . '/lib/field.php';
+    require __DIR__ . '/lib/extras.php';
+    extras_api(substr($action, 2), $b);
+}
+if (strpos($action, 'f_') === 0) {
+    require __DIR__ . '/lib/field.php';
+    field_api(substr($action, 2), $b);
 }
 
 switch ($action) {
@@ -120,6 +136,9 @@ switch ($action) {
 
     case 'me':
         $u = require_user();
+        $ux = q1('SELECT commission_bp, max_below_bp FROM users WHERE id = ?', [$u['id']]);
+        $u['commission_pct'] = ((int) $ux['commission_bp']) / 100;
+        $u['max_below_pct'] = $ux['max_below_bp'] === null ? null : ((int) $ux['max_below_bp']) / 100;
         json_out([
             'user' => $u,
             'settings' => [
@@ -142,6 +161,7 @@ switch ($action) {
                 'base_url' => cfg('base_url'),
             ],
             'stores' => stores_list($u['role'] !== 'manager'),
+            'execs' => execs_list(),
         ]);
 
     case 'change_password':
@@ -369,6 +389,11 @@ switch ($action) {
                 'tier' => $web ? tier_for($ws) : null, 'next_tier' => $web ? next_tier($ws) : null, 'year_spend' => $ws]);
         }
         $spend = customer_year_spend($c['id']);
+        $cPrices = [];
+        foreach (q('SELECT product_id, price FROM client_prices WHERE customer_id = ?', [$c['id']])->fetchAll() as $r) {
+            $cPrices[(int) $r['product_id']] = (int) $r['price'];
+        }
+        $cExec = !empty($c['exec_id']) ? q1('SELECT id, name FROM users WHERE id = ?', [$c['exec_id']]) : null;
         $storeVisits = (int) q1("SELECT COUNT(*) AS n FROM sales WHERE customer_id = ? AND status = 'paid'", [$c['id']])['n'];
         json_out(['web' => $web, 'web_com' => $webCom, 'customer' => [
             'visits' => $storeVisits,
@@ -379,6 +404,10 @@ switch ($action) {
             'year_spend' => $spend,
             'tier' => tier_for($spend),
             'next_tier' => next_tier($spend),
+            'prices' => (object) $cPrices,
+            'area' => (string) ($c['area'] ?? ''),
+            'exec_id' => $cExec ? (int) $cExec['id'] : null,
+            'exec_name' => $cExec ? $cExec['name'] : '',
         ]]);
 
     // ---------------- Selling ----------------
@@ -616,7 +645,11 @@ switch ($action) {
         [$from, $to] = date_range();
         $params = [$from, $to];
         $where = 's.created_at BETWEEN ? AND ?';
-        if ($u['role'] !== 'manager') {
+        if ($u['role'] === 'sales') {
+            $where .= ' AND (s.user_id = ? OR s.exec_id = ?)';
+            $params[] = $u['id'];
+            $params[] = $u['id'];
+        } elseif ($u['role'] !== 'manager') {
             $where .= ' AND s.user_id = ?';
             $params[] = $u['id'];
         } elseif (!empty($_GET['store']) && $_GET['store'] !== 'all') {
@@ -624,10 +657,11 @@ switch ($action) {
             $params[] = (int) $_GET['store'];
         }
         $rows = q(
-            "SELECT s.id, s.receipt_no, s.total, s.method, s.status, s.offline, s.created_at, s.note, u.name AS staff_name,
+            "SELECT s.id, s.receipt_no, s.total, s.method, s.status, s.offline, s.created_at, s.note, s.commission, s.user_id, s.exec_id, u.name AS staff_name, ex.name AS exec_name,
+                    (SELECT COUNT(*) FROM sale_items di WHERE di.sale_id = s.id AND di.list_price IS NOT NULL) AS deals,
                     c.name AS customer_name, c.phone AS customer_phone, st.name AS store_name,
                     (SELECT SUM(qty) FROM sale_items i WHERE i.sale_id = s.id) AS items
-             FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
+             FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN users ex ON ex.id = s.exec_id LEFT JOIN customers c ON c.id = s.customer_id
              LEFT JOIN stores st ON st.id = s.store_id
              WHERE $where ORDER BY s.created_at DESC, s.id DESC LIMIT 500",
             $params
@@ -637,13 +671,17 @@ switch ($action) {
             $r['total'] = (int) $r['total'];
             $r['items'] = (int) $r['items'];
             $r['offline'] = (int) $r['offline'];
+            $r['commission'] = (int) $r['commission'];
+            $r['deals'] = (int) $r['deals'];
+            $r['user_id'] = (int) $r['user_id'];
+            $r['exec_id'] = $r['exec_id'] === null ? null : (int) $r['exec_id'];
         }
         json_out(['sales' => $rows]);
 
     case 'sale_get':
         $u = require_user();
         $s = load_sale('id', (int) ($_GET['id'] ?? 0));
-        if (!$s || ($u['role'] !== 'manager' && $s['user_id'] !== $u['id'])) {
+        if (!$s || ($u['role'] !== 'manager' && $s['user_id'] !== $u['id'] && $s['exec_id'] !== $u['id'])) {
             fail('Sale not found.', 404);
         }
         json_out(['sale' => $s]);
@@ -743,11 +781,15 @@ switch ($action) {
     case 'users':
         require_manager();
         // Removed staff keep their row (their old sales still show their name) but are left out here.
-        $rows = q("SELECT id, name, username, role, active, store_id, created_at FROM users WHERE username NOT LIKE '~%' ORDER BY active DESC, name")->fetchAll();
+        $rows = q("SELECT id, name, username, role, active, store_id, area, commission_bp, max_below_bp, month_target, created_at FROM users WHERE username NOT LIKE '~%' ORDER BY active DESC, name")->fetchAll();
         foreach ($rows as &$r) {
             $r['id'] = (int) $r['id'];
             $r['store_id'] = $r['store_id'] === null ? null : (int) $r['store_id'];
             $r['active'] = (int) $r['active'];
+            $r['commission_pct'] = ((int) $r['commission_bp']) / 100;
+            $r['month_target'] = (int) $r['month_target'];
+            $r['max_below_pct'] = $r['max_below_bp'] === null ? null : ((int) $r['max_below_bp']) / 100;
+            unset($r['commission_bp'], $r['max_below_bp']);
         }
         unset($r);
         // Removed staff: shown apart, with the username they had, so they can be reactivated.
@@ -800,7 +842,17 @@ switch ($action) {
         $id = (int) ($b['id'] ?? 0);
         $name = trim(mb_substr((string) ($b['name'] ?? ''), 0, 100));
         $username = strtolower(trim((string) ($b['username'] ?? '')));
-        $role = ($b['role'] ?? 'staff') === 'manager' ? 'manager' : 'staff';
+        $role = in_array($b['role'] ?? '', ['manager', 'sales'], true) ? $b['role'] : 'staff';
+        $commissionBp = max(0, min(10000, (int) round(((float) str_replace(',', '', (string) ($b['commission_pct'] ?? 0))) * 100)));
+        $target = max(0, to_fils($b['month_target'] ?? 0));
+        $area = trim(mb_substr((string) ($b['area'] ?? ''), 0, 120));
+        $maxBelow = pct_to_bp($b['max_below_pct'] ?? '');
+        if ($role !== 'sales') {
+            $maxBelow = null;
+            $commissionBp = 0;
+            $target = 0;
+            $area = '';
+        }
         $active = empty($b['active']) ? 0 : 1;
         $pass = (string) ($b['password'] ?? '');
         $userStore = (int) ($b['store_id'] ?? 0);
@@ -816,7 +868,8 @@ switch ($action) {
             fail('You cannot remove your own manager access.');
         }
         if ($id) {
-            q('UPDATE users SET name = ?, username = ?, role = ?, active = ?, store_id = ? WHERE id = ?', [$name, $username, $role, $active, $userStore, $id]);
+            q('UPDATE users SET name = ?, username = ?, role = ?, active = ?, store_id = ?, commission_bp = ?, month_target = ?, area = ?, max_below_bp = ? WHERE id = ?',
+                [$name, $username, $role, $active, $userStore, $commissionBp, $target, $area, $maxBelow, $id]);
             if ($pass !== '') {
                 if (strlen($pass) < 8) {
                     fail('Password needs at least 8 characters.');
@@ -838,10 +891,14 @@ switch ($action) {
                 'role' => $role,
                 'active' => $active,
                 'store_id' => $userStore,
+                'commission_bp' => $commissionBp,
+                'month_target' => $target,
+                'area' => $area,
+                'max_below_bp' => $maxBelow,
                 'created_at' => now(),
             ]);
         }
-        log_activity($me, 'staff', ($b['id'] ?? 0 ? 'Updated' : 'Added') . ' staff account: ' . $name . ' (' . $role . ($active ? '' : ', switched off') . ')' . ($pass !== '' && ($b['id'] ?? 0) ? ', new password' : ''));
+        log_activity($me, 'staff', ($b['id'] ?? 0 ? 'Updated' : 'Added') . ' staff account: ' . $name . ' (' . role_label($role) . ($role === 'sales' ? ', commission ' . ($commissionBp / 100) . '%, price limit ' . ($maxBelow === null ? 'none' : ($maxBelow / 100) . '% below list') : '') . ($active ? '' : ', switched off') . ')' . ($pass !== '' && ($b['id'] ?? 0) ? ', new password' : ''));
         json_out(['ok' => true, 'id' => $id]);
 
     // Move a staff member to a store (store_id 0 = all stores, chosen on the device), or switch their login off.
@@ -1099,6 +1156,397 @@ switch ($action) {
                    FROM activity a JOIN users u ON u.id = a.user_id LEFT JOIN stores st ON st.id = a.store_id
                    WHERE $where ORDER BY a.id DESC LIMIT 400", $params)->fetchAll();
         json_out(['activity' => $rows]);
+
+    // ---------------- Owner's rules: commission per product and price limits ----------------
+    case 'product_rules':
+        require_manager();
+        $rows = q('SELECT id, name, variant, category, price, active, com_kind, com_val, max_below_bp FROM products ORDER BY category, name, variant')->fetchAll();
+        json_out(['products' => array_map(function ($r) {
+            return ['id' => (int) $r['id'], 'name' => $r['name'], 'variant' => $r['variant'], 'category' => $r['category'], 'price' => (int) $r['price'], 'active' => (int) $r['active'],
+                'com_kind' => (string) $r['com_kind'], 'com_val' => (int) $r['com_val'], 'max_below_pct' => $r['max_below_bp'] === null ? null : ((int) $r['max_below_bp']) / 100];
+        }, $rows)]);
+
+    case 'product_rules_save':
+        need_post();
+        $me = require_manager();
+        $n = 0;
+        foreach ((array) ($b['items'] ?? []) as $it) {
+            $kind = in_array($it['com_kind'] ?? '', ['pct', 'amt'], true) ? $it['com_kind'] : '';
+            $raw = trim((string) ($it['com_val'] ?? ''));
+            $val = 0;
+            if ($kind === 'pct') {
+                $val = (int) pct_to_bp($raw);
+            } elseif ($kind === 'amt') {
+                $val = max(0, to_fils($raw));
+            }
+            if ($raw === '') {
+                $kind = '';
+                $val = 0;
+            }
+            $n += q('UPDATE products SET com_kind = ?, com_val = ?, max_below_bp = ? WHERE id = ?', [$kind, $val, pct_to_bp($it['max_below_pct'] ?? ''), (int) ($it['id'] ?? 0)])->rowCount();
+        }
+        log_activity($me, 'settings', 'Sales executive rules changed for ' . $n . ' product' . ($n === 1 ? '' : 's'));
+        json_out(['ok' => true, 'changed' => $n]);
+
+    case 'chat_unread':
+        $u = require_user();
+        json_out(['unread' => ($u['role'] === 'manager' || is_exec($u)) ? chat_unread($u) : 0]);
+
+    case 'chat_list':
+        // Managers: one row per sales executive, newest conversation first.
+        require_manager();
+        $rows = [];
+        foreach (execs_list() as $x) {
+            $last = q1('SELECT body, customer_id, sale_id, from_id, created_at FROM chat_messages WHERE exec_id = ? ORDER BY id DESC LIMIT 1', [$x['id']]);
+            $n = (int) q1('SELECT COUNT(*) AS n FROM chat_messages WHERE exec_id = ? AND read_mgr = 0', [$x['id']])['n'];
+            $rows[] = ['exec_id' => $x['id'], 'name' => $x['name'], 'area' => $x['area'] ?? '', 'unread' => $n,
+                'last' => $last ? ($last['body'] !== '' ? $last['body'] : ($last['sale_id'] ? '🧾 Sale' : '👤 Client')) : '',
+                'last_mine' => $last ? (int) $last['from_id'] !== $x['id'] : false, 'last_at' => $last['created_at'] ?? null];
+        }
+        usort($rows, function ($a, $b) { return strcmp((string) $b['last_at'], (string) $a['last_at']); });
+        json_out(['chats' => $rows]);
+
+    case 'chat':
+        $u = require_user();
+        if ($u['role'] === 'manager') {
+            $ex = (int) ($_GET['exec'] ?? 0);
+            if (!$ex) {
+                fail('Pick a sales executive.');
+            }
+            q('UPDATE chat_messages SET read_mgr = 1 WHERE exec_id = ? AND read_mgr = 0', [$ex]);
+        } elseif (is_exec($u)) {
+            $ex = (int) $u['id'];
+            q('UPDATE chat_messages SET read_exec = 1 WHERE exec_id = ? AND read_exec = 0', [$ex]);
+        } else {
+            fail('Chat is for sales executives and managers.', 403);
+        }
+        json_out(['messages' => chat_query($ex, (int) ($_GET['after'] ?? 0)), 'unread' => chat_unread($u)]);
+
+    case 'chat_send':
+        need_post();
+        $u = require_user();
+        $mgr = $u['role'] === 'manager';
+        if (!$mgr && !is_exec($u)) {
+            fail('Chat is for sales executives and managers.', 403);
+        }
+        $ex = $mgr ? (int) ($b['exec_id'] ?? 0) : (int) $u['id'];
+        if ($mgr && !q1("SELECT id FROM users WHERE id = ? AND role = 'sales'", [$ex])) {
+            fail('Pick a sales executive.');
+        }
+        $body = trim(mb_substr((string) ($b['body'] ?? ''), 0, 1000));
+        $cid = (int) ($b['customer_id'] ?? 0) ?: null;
+        $sid = (int) ($b['sale_id'] ?? 0) ?: null;
+        if ($cid) {
+            $c = q1('SELECT id, exec_id FROM customers WHERE id = ?', [$cid]);
+            if (!$c || !client_visible($u, ['exec_id' => $c['exec_id'] === null ? null : (int) $c['exec_id']])) {
+                fail('Client not found.');
+            }
+        }
+        if ($sid) {
+            $s = q1('SELECT id, user_id, exec_id FROM sales WHERE id = ?', [$sid]);
+            if (!$s || (!$mgr && (int) $s['user_id'] !== (int) $u['id'] && (int) $s['exec_id'] !== (int) $u['id'])) {
+                fail('Sale not found.');
+            }
+        }
+        if ($body === '' && !$cid && !$sid) {
+            fail('Type a message.');
+        }
+        $id = insert('chat_messages', ['exec_id' => $ex, 'from_id' => $u['id'], 'body' => $body, 'customer_id' => $cid, 'sale_id' => $sid,
+            'read_exec' => $mgr ? 0 : 1, 'read_mgr' => $mgr ? 1 : 0, 'created_at' => now()]);
+        json_out(['ok' => true, 'id' => $id]);
+
+    case 'price_ask':
+        // A sales executive asks a manager to allow a price below their limit.
+        need_post();
+        $u = require_user();
+        $p = q1('SELECT id, price FROM products WHERE id = ?', [(int) ($b['product_id'] ?? 0)]);
+        $price = (int) ($b['price'] ?? -1);
+        if (!$p || $price < 0) {
+            fail('Pick the product and price.');
+        }
+        q("UPDATE price_requests SET status = 'cancelled' WHERE user_id = ? AND product_id = ? AND status = 'pending'", [$u['id'], $p['id']]);
+        $id = insert('price_requests', ['user_id' => $u['id'], 'product_id' => $p['id'], 'customer_name' => mb_substr((string) ($b['customer_name'] ?? ''), 0, 100),
+            'customer_phone' => mb_substr((string) ($b['customer_phone'] ?? ''), 0, 30), 'list_price' => (int) $p['price'], 'price' => $price,
+            'note' => trim(mb_substr((string) ($b['note'] ?? ''), 0, 200)), 'status' => 'pending', 'used' => 0, 'created_at' => now()]);
+        log_activity($u, 'price', 'Asked to sell at ' . inr($price) . ' (list ' . inr((int) $p['price']) . ')');
+        json_out(['ok' => true, 'id' => $id]);
+
+    case 'price_requests':
+        $u = require_user();
+        if (!empty($_GET['id'])) {
+            $r = price_requests_query('r.id = ?' . ($u['role'] === 'manager' ? '' : ' AND r.user_id = ' . (int) $u['id']), [(int) $_GET['id']]);
+            json_out(['request' => $r[0] ?? null]);
+        }
+        if ($u['role'] !== 'manager') {
+            json_out(['requests' => []]);
+        }
+        json_out(['requests' => price_requests_query("r.status = 'pending' AND r.created_at > ?", [date('Y-m-d H:i:s', time() - 86400)])]);
+
+    case 'price_decide':
+        need_post();
+        $me = require_manager();
+        $r = q1("SELECT * FROM price_requests WHERE id = ? AND status = 'pending'", [(int) ($b['id'] ?? 0)]);
+        if (!$r) {
+            fail('Already answered.', 404);
+        }
+        $ok = !empty($b['approve']);
+        q('UPDATE price_requests SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', [$ok ? 'approved' : 'rejected', $me['id'], now(), $r['id']]);
+        log_activity($me, 'price', ($ok ? 'Allowed' : 'Refused') . ' price ' . inr((int) $r['price']) . ' (list ' . inr((int) $r['list_price']) . ')');
+        json_out(['ok' => true]);
+
+    // ---------------- Sales executives: My day, clients, calls, feedback ----------------
+    case 'execs':
+        require_user();
+        json_out(['execs' => execs_list()]);
+
+    case 'my_day':
+        $u = require_user();
+        $uid = $u['role'] === 'manager' && !empty($_GET['user']) ? (int) $_GET['user'] : (int) $u['id'];
+        json_out(my_day($uid));
+
+    case 'clients':
+        $u = require_user();
+        json_out(['clients' => clients_list($u, trim((string) ($_GET['q'] ?? '')), (string) ($_GET['exec'] ?? ''), trim((string) ($_GET['area'] ?? ''))),
+            'areas' => array_values(array_filter(array_column(q("SELECT DISTINCT area FROM customers WHERE area <> '' ORDER BY area")->fetchAll(), 'area')))]);
+
+    case 'client_get':
+        $u = require_user();
+        json_out(['client' => client_get($u, (int) ($_GET['id'] ?? 0))]);
+
+    case 'client_save':
+        need_post();
+        $u = require_user();
+        $id = (int) ($b['id'] ?? 0);
+        $name = (string) ($b['name'] ?? '');
+        $area = trim(mb_substr((string) ($b['area'] ?? ''), 0, 80));
+        if ($id) {
+            $c = q1('SELECT * FROM customers WHERE id = ?', [$id]);
+            if (!$c || !client_visible($u, $c)) {
+                fail('Client not found.', 404);
+            }
+            $phone = normalize_phone($b['phone'] ?? '');
+            if (strlen(preg_replace('/\D/', '', $phone)) >= 7 && $phone !== $c['phone']) {
+                if (q1('SELECT id FROM customers WHERE phone = ? AND id <> ?', [$phone, $id])) {
+                    fail('Another client already has that mobile number.');
+                }
+                q('UPDATE customers SET phone = ? WHERE id = ?', [$phone, $id]);
+            }
+            find_or_create_customer(strpos($c['phone'], 'e:') === 0 ? '' : ($phone ?: $c['phone']), $name, (string) ($b['email'] ?? ''));
+        } else {
+            $id = find_or_create_customer($b['phone'] ?? '', $name, (string) ($b['email'] ?? ''));
+            if (!$id) {
+                fail('Type the client’s mobile number.');
+            }
+            $c = q1('SELECT * FROM customers WHERE id = ?', [$id]);
+            if (!client_visible($u, $c)) {
+                fail('This number is a client of another sales executive. Ask a manager.');
+            }
+        }
+        $execId = $c['exec_id'] ?? null;
+        if ($u['role'] === 'manager' && array_key_exists('exec_id', $b)) {
+            $execId = (int) $b['exec_id'] ?: null;
+            if ($execId && !q1("SELECT id FROM users WHERE id = ? AND role = 'sales'", [$execId])) {
+                fail('Pick a sales executive.');
+            }
+        } elseif (is_exec($u) && !$execId) {
+            $execId = (int) $u['id'];
+        }
+        q('UPDATE customers SET area = ?, exec_id = ? WHERE id = ?', [$area, $execId, $id]);
+        log_activity($u, 'client', 'Saved client ' . trim($name ?: (string) $c['name']) . ($area !== '' ? ' (' . $area . ')' : ''));
+        json_out(['client' => client_get($u, $id)]);
+
+    case 'client_assign':
+        // Managers: give clients (picked, or everyone in an area) to a sales executive. exec_id 0 = nobody.
+        need_post();
+        $me = require_manager();
+        $execId = (int) ($b['exec_id'] ?? 0) ?: null;
+        $ex = $execId ? q1("SELECT id, name FROM users WHERE id = ? AND role = 'sales'", [$execId]) : null;
+        if ($execId && !$ex) {
+            fail('Pick a sales executive.');
+        }
+        $n = 0;
+        if (!empty($b['area'])) {
+            $n = q('UPDATE customers SET exec_id = ? WHERE area = ?', [$execId, (string) $b['area']])->rowCount();
+        } else {
+            foreach ((array) ($b['ids'] ?? []) as $cid) {
+                $n += q('UPDATE customers SET exec_id = ? WHERE id = ?', [$execId, (int) $cid])->rowCount();
+            }
+        }
+        log_activity($me, 'client', $n . ' client' . ($n === 1 ? '' : 's') . (!empty($b['area']) ? ' in ' . $b['area'] : '') . ' given to ' . ($ex ? $ex['name'] : 'nobody'));
+        json_out(['ok' => true, 'changed' => $n]);
+
+    case 'client_price_delete':
+        need_post();
+        $u = require_user();
+        if (!in_array($u['role'], ['manager', 'sales'], true)) {
+            fail('Only a sales executive or manager can change client prices.', 403);
+        }
+        $c = q1('SELECT * FROM customers WHERE id = ?', [(int) ($b['customer_id'] ?? 0)]);
+        if (!$c || !client_visible($u, $c)) {
+            fail('Client not found.', 404);
+        }
+        q('DELETE FROM client_prices WHERE customer_id = ? AND product_id = ?', [$c['id'], (int) ($b['product_id'] ?? 0)]);
+        json_out(['client' => client_get($u, (int) $c['id'])]);
+
+    case 'followups':
+        $u = require_user();
+        $tab = $_GET['tab'] ?? 'due';
+        $where = ['1 = 1'];
+        $p = [];
+        if ($u['role'] !== 'manager') {
+            $where[] = 'f.owner_id = ?';
+            $p[] = $u['id'];
+        } elseif (!empty($_GET['owner'])) {
+            $where[] = 'f.owner_id = ?';
+            $p[] = (int) $_GET['owner'];
+        }
+        if (!empty($_GET['count'])) {
+            $p[] = day_end();
+            json_out(['due' => (int) q1('SELECT COUNT(*) AS n FROM followups f WHERE ' . implode(' AND ', $where) . " AND f.status = 'open' AND f.due <= ?", $p)['n']]);
+        }
+        if ($tab === 'later') {
+            $where[] = "f.status = 'open' AND f.due > ?";
+            $p[] = day_end();
+            $list = followups_query(implode(' AND ', $where), $p);
+        } elseif ($tab === 'done') {
+            $where[] = "f.status <> 'open'";
+            $list = followups_query(implode(' AND ', $where), $p, 'f.closed_at DESC, f.id DESC', 150);
+        } else {
+            $where[] = "f.status = 'open' AND f.due <= ?";
+            $p[] = day_end();
+            $list = followups_query(implode(' AND ', $where), $p);
+        }
+        json_out(['followups' => $list]);
+
+    case 'followup_save':
+        need_post();
+        $u = require_user();
+        $id = (int) ($b['id'] ?? 0);
+        $due = clean_date($b['due'] ?? '', date('Y-m-d', time() + 86400));
+        $reason = trim(mb_substr((string) ($b['reason'] ?? ''), 0, 255));
+        $old = $id ? q1('SELECT * FROM followups WHERE id = ?', [$id]) : null;
+        if ($id && (!$old || ($u['role'] !== 'manager' && (int) $old['owner_id'] !== (int) $u['id']))) {
+            fail('Call not found.', 404);
+        }
+        $customerId = (int) ($b['customer_id'] ?? 0) ?: null;
+        $phone = normalize_phone($b['phone'] ?? '');
+        $name = trim(mb_substr((string) ($b['name'] ?? ''), 0, 100));
+        if (!$customerId && strlen(preg_replace('/\D/', '', $phone)) >= 7) {
+            $customerId = find_or_create_customer($phone, $name);
+        }
+        if (!$customerId && !$old) {
+            fail('Type the customer’s mobile number so they can be called.');
+        }
+        $cust = $customerId ? q1('SELECT * FROM customers WHERE id = ?', [$customerId]) : null;
+        // Who calls: the manager may pick anyone; a sales executive calls their own; staff hand it to the client's executive.
+        $owner = $old ? (int) $old['owner_id'] : (int) $u['id'];
+        if ($u['role'] === 'manager' && !empty($b['owner_id'])) {
+            $owner = (int) $b['owner_id'];
+        } elseif (!$old && !is_exec($u) && $cust && $cust['exec_id']) {
+            $owner = (int) $cust['exec_id'];
+        }
+        if (!q1("SELECT id FROM users WHERE id = ? AND username NOT LIKE '~%'", [$owner])) {
+            fail('Pick who should call.');
+        }
+        if (is_exec($u) && $cust && !$cust['exec_id']) {
+            q('UPDATE customers SET exec_id = ? WHERE id = ?', [$u['id'], $customerId]);
+        }
+        $saleId = (int) ($b['sale_id'] ?? 0) ?: null;
+        if ($old) {
+            q("UPDATE followups SET owner_id = ?, due = ?, reason = ?, status = 'open', closed_at = NULL WHERE id = ?", [$owner, $due . ' 00:00:00', $reason, $id]);
+        } else {
+            $id = insert('followups', [
+                'owner_id' => $owner, 'created_by' => $u['id'], 'store_id' => $u['store_id'] ?? null,
+                'customer_id' => $customerId, 'sale_id' => $saleId, 'name' => $name ?: (string) ($cust['name'] ?? ''), 'phone' => $phone ?: (string) ($cust['phone'] ?? ''),
+                'due' => $due . ' 00:00:00', 'reason' => $reason, 'status' => 'open', 'tries' => 0, 'outcome' => '', 'created_at' => now(),
+            ]);
+        }
+        log_activity($u, 'followup', 'Call back ' . ($name ?: (string) ($cust['name'] ?? $phone)) . ' on ' . $due . ($reason !== '' ? ': ' . $reason : ''));
+        json_out(['ok' => true, 'id' => $id]);
+
+    case 'followup_result':
+        // done = spoke to them; no_answer = try again tomorrow; not_interested = closed.
+        need_post();
+        $u = require_user();
+        $f = q1('SELECT * FROM followups WHERE id = ?', [(int) ($b['id'] ?? 0)]);
+        if (!$f || ($u['role'] !== 'manager' && (int) $f['owner_id'] !== (int) $u['id'])) {
+            fail('Call not found.', 404);
+        }
+        $note = trim(mb_substr((string) ($b['note'] ?? ''), 0, 255));
+        $res = (string) ($b['result'] ?? '');
+        if ($res === 'no_answer') {
+            $next = clean_date($b['due'] ?? '', date('Y-m-d', time() + 86400));
+            q('UPDATE followups SET tries = tries + 1, due = ?, outcome = ? WHERE id = ?', [$next . ' 00:00:00', $note !== '' ? $note : 'No answer', $f['id']]);
+        } elseif (in_array($res, ['done', 'not_interested'], true)) {
+            q('UPDATE followups SET status = ?, outcome = ?, closed_at = ?, tries = tries + 1 WHERE id = ?', [$res, $note, now(), $f['id']]);
+            if ($res === 'done' && !empty($b['again_due'])) {
+                insert('followups', [
+                    'owner_id' => $f['owner_id'], 'created_by' => $u['id'], 'store_id' => $f['store_id'], 'customer_id' => $f['customer_id'], 'sale_id' => $f['sale_id'],
+                    'name' => $f['name'], 'phone' => $f['phone'], 'due' => clean_date($b['again_due']) . ' 00:00:00', 'reason' => $note !== '' ? $note : $f['reason'],
+                    'status' => 'open', 'tries' => 0, 'outcome' => '', 'created_at' => now(),
+                ]);
+            }
+        } elseif ($res === 'reopen') {
+            q("UPDATE followups SET status = 'open', closed_at = NULL, due = ? WHERE id = ?", [day_start(), $f['id']]);
+        } else {
+            fail('Pick what happened.');
+        }
+        $label = ['done' => 'Called', 'no_answer' => 'No answer', 'not_interested' => 'Not interested', 'reopen' => 'Call again'][$res];
+        log_activity($u, 'followup', $label . ': ' . ($f['name'] ?: $f['phone']) . ($note !== '' ? ' - ' . $note : ''));
+        json_out(['ok' => true]);
+
+    case 'feedback':
+        need_post();
+        $u = require_user();
+        $rating = (int) ($b['rating'] ?? 0);
+        if ($rating < 1 || $rating > 5) {
+            fail('Pick how the customer felt.');
+        }
+        $s = q1('SELECT id, user_id, exec_id, customer_id, store_id FROM sales WHERE id = ?', [(int) ($b['sale_id'] ?? 0)]);
+        if (!$s || ($u['role'] !== 'manager' && (int) $s['user_id'] !== (int) $u['id'] && (int) $s['exec_id'] !== (int) $u['id'])) {
+            fail('Sale not found.', 404);
+        }
+        $comment = trim(mb_substr((string) ($b['comment'] ?? ''), 0, 255));
+        q('DELETE FROM feedback WHERE sale_id = ?', [$s['id']]);
+        insert('feedback', ['sale_id' => $s['id'], 'customer_id' => $s['customer_id'], 'exec_id' => $s['exec_id'], 'user_id' => $u['id'],
+            'store_id' => $s['store_id'], 'rating' => $rating, 'comment' => $comment, 'created_at' => now()]);
+        json_out(['ok' => true]);
+
+    case 'exec_team':
+        // Managers: how each sales executive is doing.
+        require_manager();
+        [$from, $to] = date_range();
+        $sf = (!empty($_GET['store']) && $_GET['store'] !== 'all') ? ' AND s.store_id = ' . (int) $_GET['store'] : '';
+        $execs = q("SELECT u.id, u.name, u.active, u.area, u.commission_bp, u.max_below_bp, u.month_target, st.name AS store_name,
+                           (SELECT MAX(last_used) FROM tokens t WHERE t.user_id = u.id) AS last_seen
+                    FROM users u LEFT JOIN stores st ON st.id = u.store_id
+                    WHERE u.role = 'sales' AND u.username NOT LIKE '~%' ORDER BY u.name")->fetchAll();
+        $ids = array_map(function ($x) { return (int) $x['id']; }, $execs);
+        $stats = exec_stats($ids, $from, $to, $sf);
+        $monthStats = exec_stats($ids, date('Y-m-01') . ' 00:00:00', day_end(), $sf);
+        $out = [];
+        foreach ($execs as $x) {
+            $id = (int) $x['id'];
+            $out[] = array_merge($stats[$id], [
+                'id' => $id, 'name' => $x['name'], 'active' => (int) $x['active'], 'area' => (string) $x['area'], 'store_name' => $x['store_name'],
+                'commission_pct' => ((int) $x['commission_bp']) / 100, 'month_target' => (int) $x['month_target'],
+                'max_below_pct' => $x['max_below_bp'] === null ? null : ((int) $x['max_below_bp']) / 100,
+                'month_total' => $monthStats[$id]['total'], 'last_seen' => $x['last_seen'],
+                'online' => $x['last_seen'] && strtotime($x['last_seen']) > time() - 300,
+            ]);
+        }
+        usort($out, function ($a, $b) {
+            return $b['total'] <=> $a['total'] ?: strcmp($a['name'], $b['name']);
+        });
+        $p = [$from, $to];
+        $deals = q("SELECT s.id AS sale_id, s.receipt_no, s.created_at, i.name, i.variant, i.qty, i.price, i.list_price, ex.name AS exec_name, c.name AS customer_name
+                    FROM sale_items i JOIN sales s ON s.id = i.sale_id LEFT JOIN users ex ON ex.id = s.exec_id LEFT JOIN customers c ON c.id = s.customer_id
+                    WHERE s.status = 'paid' AND i.list_price IS NOT NULL AND i.list_price > i.price AND s.created_at BETWEEN ? AND ?$sf
+                    ORDER BY s.id DESC LIMIT 30", $p)->fetchAll();
+        $fb = q("SELECT f.rating, f.comment, f.created_at, f.sale_id, ex.name AS exec_name, u.name AS by_name, c.name AS customer_name
+                 FROM feedback f JOIN users u ON u.id = f.user_id LEFT JOIN users ex ON ex.id = f.exec_id LEFT JOIN customers c ON c.id = f.customer_id
+                 WHERE f.created_at BETWEEN ? AND ? ORDER BY f.id DESC LIMIT 30", $p)->fetchAll();
+        json_out(['execs' => $out, 'deals' => $deals, 'feedback' => $fb]);
 
     default:
         fail('Unknown request.', 404);

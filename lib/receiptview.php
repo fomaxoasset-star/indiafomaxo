@@ -26,6 +26,11 @@ function rc_money($fils)
 function receipt_page($sale, $theme = '', $embed = false)
 {
     $w = rc_words();
+    $quote = $sale['_quote'] ?? null; // set by quote_page(): same design, titled Quotation
+    if ($quote) {
+        $w = array_merge($w, ['title' => 'Quotation', 'tax' => 'Quotation', 'no' => 'Quotation no', 'paid_total' => 'Total', 'served' => 'Sales executive',
+            'thanks' => 'Reply on WhatsApp to confirm your order', 'scan' => 'Scan to open this quotation', 'saved2' => 'on this quotation']);
+    }
     $e = function ($v) {
         return htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
     };
@@ -75,7 +80,7 @@ function receipt_page($sale, $theme = '', $embed = false)
         $sum .= '<div class="tr"><span>' . $e($w['given']) . '</span>' . rc_money((int) $sale['cash_given']) . '</div>'
             . '<div class="tr"><span>' . $e($w['change']) . '</span>' . rc_money((int) $sale['change_due']) . '</div>';
     }
-    if ($save > 0 && $paid) {
+    if ($save > 0 && ($paid || $quote)) {
         $sum .= '<div class="sv">' . $e($w['saved']) . ' ' . rc_money($save) . ' ' . $e($w['saved2']) . '</div>';
     }
 
@@ -98,18 +103,27 @@ function receipt_page($sale, $theme = '', $embed = false)
         $phone = '+91 ' . $pm[1] . ' ' . $pm[2];
     }
     $notice = '';
-    if ($st === 'pending') {
+    if ($quote) {
+        $notice = $quote['status'] === 'expired' ? '<div class="note bad">This quotation has expired. Please ask us for a new one.</div>' : '';
+    } elseif ($st === 'pending') {
         $notice = '<div class="note">' . $e($w['n_pending']) . '</div>';
     } elseif ($st === 'cancelled' || $st === 'failed') {
         $notice = '<div class="note bad">' . $e($w['n_bad']) . '</div>';
     } elseif ($st === 'void') {
         $notice = '<div class="note bad">' . $e($w['n_void']) . '</div>';
     }
-    $base = '?t=' . rawurlencode($sale['receipt_token']) . ($theme ? '&theme=' . $theme : '');
     $qr = '<span class="qrc" data-url="' . $e($sale['receipt_url']) . '"></span>';
-    $title = cfg('store_gstin') ? $w['tax'] : $w['title'];
+    if ($quote) {
+        $qst = ['open' => 'Open', 'sold' => 'Sold', 'lost' => 'Closed', 'expired' => 'Expired'][$quote['status']] ?? 'Open';
+        $pay = '<div class="py"><span>Valid until</span><b>' . $e(date('d/m/Y', strtotime($quote['valid_until']))) . '</b><i class="st st-' . ($quote['status'] === 'open' ? 'pending' : ($quote['status'] === 'sold' ? 'paid' : 'void')) . '">' . $e($qst) . '</i></div>'
+            . ($quote['note'] !== '' ? '<p class="ad" style="margin-top:10px">' . $e($quote['note']) . '</p>' : '');
+    } else {
+        $pay = '<div class="py"><span>' . $e($w['payment']) . '</span><b>' . $e($method) . ($ref !== '' ? ' <span dir="ltr">· ' . $e($ref) . '</span>' : '') . '</b><i class="st st-' . $st . '">' . $e($w[$st]) . '</i></div>';
+    }
+    $title = cfg('store_gstin') && !$quote ? $w['tax'] : $w['title'];
 
-    return '<!doctype html><html lang="en"' . ($theme ? ' data-theme="' . $theme . '"' : '') . ($embed ? ' class="embed"' : '') . '><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    $cls = trim(($embed ? 'embed' : '') . ($quote ? ' qt' : ''));
+    return '<!doctype html><html lang="en"' . ($theme ? ' data-theme="' . $theme . '"' : '') . ($cls !== '' ? ' class="' . $cls . '"' : '') . '><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         . '<meta name="robots" content="noindex,nofollow"><title>FOMAXO ' . $e($w['title']) . ' ' . $e($sale['receipt_no']) . '</title><link rel="icon" href="assets/favicon-32.png">'
         . '<style>' . rc_css() . '</style></head><body>'
         . '<div class="bar">'
@@ -124,13 +138,29 @@ function receipt_page($sale, $theme = '', $embed = false)
         . '<div class="rn"><h2>' . $e($w['no']) . '</h2><p class="no" dir="ltr">#' . $e($sale['receipt_no']) . '</p><p class="dt"><span>' . $e($w['date']) . '</span> <bdi>' . $e($date) . '</bdi></p></div></section>'
         . '<table class="it"><thead><tr><th class="c-it">' . $e($w['item']) . '</th><th class="c-sz">' . $e($w['size']) . '</th><th class="c-un">' . $e($w['unit']) . '</th><th class="c-q">' . $e($w['qty']) . '</th><th class="c-am">' . $e($w['amount']) . '</th></tr></thead><tbody>' . $rows . '</tbody></table>'
         . '<section class="bt"><div class="lf"><h2>' . $e($w['store']) . '</h2><p class="ad">' . implode('<br>', array_map(function ($x) use ($e) { return '<bdi>' . $e($x) . '</bdi>'; }, $storeLines)) . '</p>'
-        . '<div class="py"><span>' . $e($w['payment']) . '</span><b>' . $e($method) . ($ref !== '' ? ' <span dir="ltr">· ' . $e($ref) . '</span>' : '') . '</b><i class="st st-' . $st . '">' . $e($w[$st]) . '</i></div></div>'
+        . $pay . '</div>'
         . '<div class="sm">' . $sum . '</div></section>'
         . '<footer class="ft"><p class="ty">' . $e($w['thanks']) . '</p><p class="si">' . $e($w['country']) . '</p><p class="si site" dir="ltr">' . $e($w['site']) . '</p>'
         . ($qr ? '<div class="qr">' . $qr . '<span>' . $e($w['scan']) . '</span></div>' : '') . '</footer>'
         . '</main><div class="wmk" aria-hidden="true"><svg viewBox="0 0 2507 2506"><use href="#emblem"/></svg></div>'
         . '<svg width="0" height="0" style="position:absolute" aria-hidden="true">' . FX_SYMBOLS . '</svg>'
         . '<script src="assets/qrcode.js"></script><script>(function(){var el=document.querySelector(".qrc");if(!el||typeof qrcode!=="function")return;var q=qrcode(0,"M");q.addData(el.getAttribute("data-url"));q.make();el.outerHTML=q.createSvgTag({cellSize:3,margin:0,scalable:true});})();</script></body></html>';
+}
+
+/** A quotation in the same design as the receipt. $q = quote_out() row plus store_* and token. */
+function quote_page($q, $theme = '', $embed = false)
+{
+    $items = [];
+    foreach ($q['items'] as $it) {
+        $fam = !empty($it['product_id']) ? q1('SELECT family FROM products WHERE id = ?', [(int) $it['product_id']]) : null;
+        $items[] = ['name' => $it['name'], 'variant' => $it['variant'] ?? '', 'price' => (int) $it['price'], 'qty' => (int) $it['qty'],
+            'line_total' => (int) $it['price'] * (int) $it['qty'], 'was' => !empty($it['list']) ? (int) $it['list'] : null, 'free' => 0, 'family' => (string) ($fam['family'] ?? '')];
+    }
+    $sale = ['items' => $items, 'subtotal' => $q['subtotal'], 'discount' => $q['discount'], 'coupon_disc' => 0, 'coupon' => '', 'vat' => $q['vat'], 'total' => $q['total'],
+        'status' => 'quote', 'method' => '', 'cash_given' => null, 'payment_ref' => '', 'created_at' => $q['created_at'], 'customer_name' => $q['name'], 'customer_phone' => $q['phone'],
+        'customer_email' => '', 'customer_tier' => '', 'staff_name' => $q['exec_name'] !== '' ? $q['exec_name'] : $q['made_by'], 'receipt_no' => $q['quote_no'], 'receipt_url' => $q['url'],
+        'store_name' => $q['store_name'] ?? '', 'store_address' => $q['store_address'] ?? '', 'store_phone' => $q['store_phone'] ?? '', '_quote' => $q];
+    return receipt_page($sale, $theme, $embed);
 }
 
 function rc_css()
@@ -255,6 +285,17 @@ s::after{content:"";position:absolute;left:-1px;right:-1px;top:52%;height:1.2px;
 .qr svg{width:84px;height:84px;background:#fff;padding:5px;border-radius:4px}
 .tr.vt span{color:var(--muted)!important;font-size:12.5px}
 .embed .bar{display:none}.embed body{padding:0;background:var(--paper)}.embed .sheet{box-shadow:none}
+/* quotation print: same layout, less ink */
+@media print{
+  html.qt{--gold:#0b0b0b!important;--gold2:#0b0b0b!important;--muted:#333!important;--soft:#222!important;--line:#999!important;--red:#0b0b0b!important}
+  .qt *{color:#0b0b0b!important;border-color:#0b0b0b!important}
+  .qt .ft hr,.qt .ft::before,.qt .ft::after{background:#0b0b0b!important}
+  .qt .sheet{border-top:1px solid #0b0b0b!important;border-bottom:1px solid #0b0b0b!important;background:none!important}
+  .qt .sheet::before,.qt .sheet::after{display:none!important}
+  .qt .it thead th{background:none!important;color:#0b0b0b!important;border-bottom:1px solid #0b0b0b!important}
+  .qt .it tbody tr td{background:none!important}
+  .qt .sv{background:none!important}
+}
 
 CSS;
 }

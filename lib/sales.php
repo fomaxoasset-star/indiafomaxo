@@ -132,6 +132,8 @@ function create_sale($user, $b, $method)
     }
     $qtyById = [];
     $priceById = [];
+    $dealById = []; // deal price agreed with the customer (sales executives and managers)
+    $canDeal = in_array($user['role'], ['sales', 'manager'], true);
     $custom = []; // Custom item lines: name and price typed at the till, product_id 0, no stock
     foreach ($items as $it) {
         $pid = (int) ($it['product_id'] ?? 0);
@@ -142,7 +144,7 @@ function create_sale($user, $b, $method)
             if ($name === '' || $price <= 0 || $price > 10000000 || $qty <= 0 || $qty > 999) {
                 fail('A custom item needs a name and a price.');
             }
-            $custom[] = ['product_id' => 0, 'name' => $name, 'variant' => '', 'price' => $price, 'qty' => $qty, 'was' => null];
+            $custom[] = ['product_id' => 0, 'name' => $name, 'variant' => '', 'price' => $price, 'qty' => $qty, 'was' => null, 'list_price' => null];
             continue;
         }
         if ($pid <= 0 || $qty <= 0 || $qty > 999) {
@@ -152,8 +154,31 @@ function create_sale($user, $b, $method)
         if (isset($it['price'])) {
             $priceById[$pid] = (int) $it['price'];
         }
+        if (isset($it['deal_price']) && $it['deal_price'] !== '' && $it['deal_price'] !== null) {
+            $dp = (int) $it['deal_price'];
+            if ($dp < 0 || $dp > 10000000) {
+                fail('The deal price is not right.');
+            }
+            $dealById[$pid] = $dp;
+        }
     }
     $storeId = resolve_store($user, $b['store_id'] ?? 0);
+    // Staff may only use a deal price that a sales executive or manager already saved for this client.
+    if (!$canDeal && $dealById) {
+        $saved = [];
+        $cu = $b['customer'] ?? null;
+        $cRow = is_array($cu) && !empty($cu['phone']) ? q1('SELECT id FROM customers WHERE phone = ?', [normalize_phone($cu['phone'])]) : null;
+        if ($cRow) {
+            foreach (q('SELECT product_id, price FROM client_prices WHERE customer_id = ?', [$cRow['id']])->fetchAll() as $r) {
+                $saved[(int) $r['product_id']] = (int) $r['price'];
+            }
+        }
+        foreach ($dealById as $pid => $dp) {
+            if (!isset($saved[$pid]) || $saved[$pid] !== $dp) {
+                fail('Only a sales executive or manager can set a deal price.');
+            }
+        }
+    }
     $ids = array_keys($qtyById);
     $rows = $ids ? q('SELECT * FROM products WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids)->fetchAll() : [];
     $products = [];
@@ -180,9 +205,41 @@ function create_sale($user, $b, $method)
         // Offline sales keep the price the customer was actually charged.
         $price = ($offline && isset($priceById[$pid]) && $priceById[$pid] >= 0) ? $priceById[$pid] : (int) $p['price'];
         $was = (int) ($p['compare_at'] ?? 0);
-        $lines[] = ['product_id' => $pid, 'name' => $p['name'], 'variant' => $p['variant'], 'price' => $price, 'qty' => $qty, 'was' => $was > $price ? $was : null];
+        $list = null;
+        if (isset($dealById[$pid]) && $dealById[$pid] !== (int) $p['price']) {
+            $list = (int) $p['price'];
+            $price = $dealById[$pid];
+        }
+        $lines[] = ['product_id' => $pid, 'name' => $p['name'], 'variant' => $p['variant'], 'price' => $price, 'qty' => $qty, 'was' => $was > $price ? $was : null, 'list_price' => $list,
+            'com_kind' => (string) ($p['com_kind'] ?? ''), 'com_val' => (int) ($p['com_val'] ?? 0), 'max_below_bp' => $p['max_below_bp'] ?? null];
     }
     $lines = array_merge($lines, $custom);
+
+    // How far below list price a sales executive may go (set by the owner/manager). Over it needs a manager's OK.
+    $approvals = [];
+    if ($user['role'] === 'sales' && !$offline) {
+        require_once __DIR__ . '/execs.php';
+        $cu = $b['customer'] ?? null;
+        $cRow = is_array($cu) && !empty($cu['phone']) ? q1('SELECT id FROM customers WHERE phone = ?', [normalize_phone($cu['phone'])]) : null;
+        foreach ($lines as $l) {
+            if (empty($l['list_price']) || $l['price'] >= $l['list_price']) {
+                continue;
+            }
+            if ($cRow && ($sv = q1('SELECT price FROM client_prices WHERE customer_id = ? AND product_id = ?', [$cRow['id'], $l['product_id']])) && (int) $sv['price'] === $l['price']) {
+                continue; // the client's price that was already agreed (and allowed) before
+            }
+            $limit = below_limit_bp($user['id'], $l['product_id']);
+            $below = (int) round(($l['list_price'] - $l['price']) * 10000 / $l['list_price']);
+            if ($limit !== null && $below > $limit) {
+                $ok = q1("SELECT id FROM price_requests WHERE user_id = ? AND product_id = ? AND price = ? AND status = 'approved' AND used = 0 AND created_at > ? ORDER BY id DESC LIMIT 1",
+                    [$user['id'], $l['product_id'], $l['price'], date('Y-m-d H:i:s', time() - 3 * 86400)]);
+                if (!$ok) {
+                    fail(trim($l['name'] . ' ' . $l['variant']) . ' at ' . inr($l['price']) . ' is ' . round($below / 100, 1) . '% below list price. Your limit is ' . round($limit / 100, 1) . '%. Ask the manager to approve it.');
+                }
+                $approvals[] = (int) $ok['id'];
+            }
+        }
+    }
 
     // Coupon code (store codes, and fomaxo.in codes when switched on). Checked again here; offline sales keep what the till showed.
     $coupon = null;
@@ -213,7 +270,7 @@ function create_sale($user, $b, $method)
                 }
             }
             $worth = (int) ($coupon['free']['worth'] ?? 0) ?: (int) $fp['price'];
-            $lines[] = ['product_id' => $fid, 'name' => $fp['name'], 'variant' => $fp['variant'], 'price' => 0, 'qty' => 1, 'was' => $worth, 'free' => 1];
+            $lines[] = ['product_id' => $fid, 'name' => $fp['name'], 'variant' => $fp['variant'], 'price' => 0, 'qty' => 1, 'was' => $worth, 'free' => 1, 'list_price' => null];
         }
     }
 
@@ -244,6 +301,36 @@ function create_sale($user, $b, $method)
         $change = max(0, $cashGiven - $t['total']);
     }
 
+    // The sales executive who gets the credit (and commission): themselves when they ring it up, else the one picked at the till.
+    $exec = null;
+    if ($user['role'] === 'sales') {
+        $exec = q1('SELECT id, commission_bp FROM users WHERE id = ?', [$user['id']]);
+    } elseif (!empty($b['exec_id'])) {
+        $exec = q1("SELECT id, commission_bp FROM users WHERE id = ? AND role = 'sales' AND username NOT LIKE '~%'", [(int) $b['exec_id']]);
+    }
+    $execId = $exec ? (int) $exec['id'] : null;
+    $commission = 0;
+    if ($exec) {
+        // Each line: the product's own commission (a % or a fixed ₹ per item) if the owner set one, else the executive's %.
+        // Percentages follow what the customer really paid (after bill discounts and coupons).
+        $ratio = $t['subtotal'] > 0 ? $t['total'] / $t['subtotal'] : 0;
+        foreach ($lines as $l) {
+            if (!empty($l['free'])) {
+                continue;
+            }
+            $lineTotal = $l['price'] * $l['qty'];
+            $kind = $l['com_kind'] ?? '';
+            if ($kind === 'amt') {
+                $commission += (int) $l['com_val'] * $l['qty'];
+            } elseif ($kind === 'pct') {
+                $commission += $lineTotal * $ratio * (int) $l['com_val'] / 10000;
+            } else {
+                $commission += $lineTotal * $ratio * (int) $exec['commission_bp'] / 10000;
+            }
+        }
+        $commission = (int) round($commission);
+    }
+
     $createdAt = now();
     if ($offline && !empty($b['created_at']) && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $b['created_at'])) {
         if (strtotime($b['created_at']) <= time() + 300) {
@@ -272,6 +359,8 @@ function create_sale($user, $b, $method)
             'receipt_no' => 'NOT PAID', // the number comes when the money is received (mark_paid)
             'receipt_token' => $token,
             'user_id' => $user['id'],
+            'exec_id' => $execId,
+            'commission' => $commission,
             'store_id' => $storeId,
             'customer_id' => $customerId,
             'subtotal' => $t['subtotal'],
@@ -301,7 +390,28 @@ function create_sale($user, $b, $method)
                 'line_total' => $l['price'] * $l['qty'],
                 'was' => $l['was'],
                 'free' => empty($l['free']) ? 0 : 1,
+                'list_price' => $l['list_price'] ?? null,
             ]);
+        }
+        foreach ($approvals as $aid) {
+            q('UPDATE price_requests SET used = 1 WHERE id = ?', [$aid]);
+        }
+        // A client's first sales executive becomes their own (a manager can change it on Clients).
+        if ($customerId && $execId) {
+            q('UPDATE customers SET exec_id = ? WHERE id = ? AND exec_id IS NULL', [$execId, $customerId]);
+        }
+        // Remember the client's agreed prices for next time.
+        if ($customerId) {
+            foreach ($lines as $l) {
+                if (!empty($l['list_price']) && $l['product_id'] > 0 && empty($l['free'])) {
+                    q('DELETE FROM client_prices WHERE customer_id = ? AND product_id = ?', [$customerId, $l['product_id']]);
+                    insert('client_prices', ['customer_id' => $customerId, 'product_id' => $l['product_id'], 'price' => $l['price'], 'user_id' => $user['id'], 'updated_at' => now()]);
+                }
+            }
+        }
+        // A quotation turned into a sale.
+        if (!empty($b['quote_id'])) {
+            q("UPDATE quotes SET status = 'sold', sale_id = ? WHERE id = ? AND status = 'open'", [$saleId, (int) $b['quote_id']]);
         }
         if ($method !== 'razorpay') {
             mark_paid($saleId, $user['id'], $offline ? $createdAt : null);
@@ -422,9 +532,9 @@ function refresh_gateway_sale($sale, $userId)
 function load_sale($where, $param)
 {
     $s = q1(
-        "SELECT s.*, u.name AS staff_name, c.phone AS customer_phone, c.name AS customer_name, c.email AS customer_email,
+        "SELECT s.*, u.name AS staff_name, ex.name AS exec_name, c.phone AS customer_phone, c.name AS customer_name, c.email AS customer_email,
                 st.name AS store_name, st.address AS store_address, st.phone AS store_phone
-         FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.id = s.customer_id
+         FROM sales s JOIN users u ON u.id = s.user_id LEFT JOIN users ex ON ex.id = s.exec_id LEFT JOIN customers c ON c.id = s.customer_id
          LEFT JOIN stores st ON st.id = s.store_id
          WHERE s.$where = ?",
         [$param]
@@ -432,10 +542,10 @@ function load_sale($where, $param)
     if (!$s) {
         return null;
     }
-    $s['items'] = q('SELECT i.product_id, i.name, i.variant, i.price, i.qty, i.line_total, i.was, i.free, p.family
+    $s['items'] = q('SELECT i.product_id, i.name, i.variant, i.price, i.qty, i.line_total, i.was, i.free, i.list_price, p.family
                      FROM sale_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.sale_id = ? ORDER BY i.id', [$s['id']])->fetchAll();
     $s['coupon_disc'] = (int) ($s['coupon_disc'] ?? 0);
-    foreach (['id', 'user_id', 'store_id', 'customer_id', 'subtotal', 'discount', 'vat', 'total', 'cash_given', 'change_due', 'offline'] as $k) {
+    foreach (['id', 'user_id', 'exec_id', 'commission', 'store_id', 'customer_id', 'subtotal', 'discount', 'vat', 'total', 'cash_given', 'change_due', 'offline'] as $k) {
         if ($s[$k] !== null) {
             $s[$k] = (int) $s[$k];
         }
@@ -446,9 +556,12 @@ function load_sale($where, $param)
         }
         $it['was'] = $it['was'] === null ? null : (int) $it['was'];
         $it['free'] = (int) ($it['free'] ?? 0);
+        $it['list_price'] = isset($it['list_price']) && $it['list_price'] !== null ? (int) $it['list_price'] : null;
         $it['family'] = (string) ($it['family'] ?? '');
     }
     unset($s['gateway_id']);
+    $fb = q1('SELECT rating, comment FROM feedback WHERE sale_id = ? ORDER BY id DESC LIMIT 1', [$s['id']]);
+    $s['feedback'] = $fb ? ['rating' => (int) $fb['rating'], 'comment' => $fb['comment']] : null;
     if (strpos((string) $s['customer_phone'], 'e:') === 0) {
         $s['customer_phone'] = '';
     }
