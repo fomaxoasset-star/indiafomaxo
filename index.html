@@ -4917,6 +4917,9 @@ const rvPost = async (action, body, key) => { const isForm = body instanceof For
   const r = await fetch(`${RV_API}?action=${action}`, {method: 'POST', body: isForm ? body : JSON.stringify(body), headers: {...(isForm ? {} : {'Content-Type': 'application/json'}), ...(key ? {'X-Admin-Key': key} : {})}});
   const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || 'Something went wrong. Please try again.'); return d; };
 const rvStars = r => { const n = Math.round(r); return `<span class="stars" aria-label="${r} out of 5 stars">${'★'.repeat(n)}<i>${'★'.repeat(5 - n)}</i></span>`; };
+/* review dates are hidden on the website for now (AJAY, 4 Dec 2026). To show them again, set this to true: nothing else to change */
+const SHOW_REVIEW_DATES = false;
+const rvTime = d => SHOW_REVIEW_DATES ? `<time>${rvDate(d)}</time>` : '';
 const rvDate = d => { const t = new Date(d + 'T00:00:00Z'); return isNaN(t) ? '' : t.toLocaleDateString('en-IN', {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'}); };
 function rvSummaryHTML(rating, count, dist){
   if (!count) return `<span class="stars" style="opacity:.35">★★★★★</span><p class="small">No reviews yet</p>`;
@@ -5078,7 +5081,7 @@ const rvTidy = t => String(t).replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n'
 function rvItem(r){
   const voted = rvVoted.includes(r.id);
   return `<article class="rv">
-    <div class="rv-head"><b>${esc(rvCap(r.name))}${rvPlace(r)}</b>${r.verified ? '<span class="rv-ver">✓ Verified Purchaser</span>' : ''}<time>${rvDate(r.date)}</time></div>
+    <div class="rv-head"><b>${esc(rvCap(r.name))}${rvPlace(r)}</b>${r.verified ? '<span class="rv-ver">✓ Verified Purchaser</span>' : ''}${rvTime(r.date)}</div>
     ${rvStars(r.rating)}
     <div class="rv-body"><div class="rv-bt">${r.text ? `<p class="rv-text">“${esc(rvTidy(r.text))}”</p><button class="rv-more" type="button" hidden>Read more</button>` : ''}</div>
       <div class="rv-side"><button class="rv-help${voted ? ' on' : ''}" type="button" data-help="${r.id}"${voted ? ' disabled' : ''}>Helpful${r.helpful ? ` (${r.helpful})` : ''}</button>
@@ -5101,7 +5104,7 @@ function rvViewer(ph, at){
   const img = $('.rvx-pic img', el), rv = $('.rvx-rv', el), foot = $('.rvx-foot', el);
   const show = () => { const {u, r} = ph[k];
     img.src = u;
-    rv.innerHTML = `<b class="rvx-who">${esc(rvCap(r.name))}${rvPlace(r).replace(' — ', ' · ')}</b><time>${rvDate(r.date)}</time>${rvStars(r.rating)}${r.verified ? '<span class="rv-ver">✓ Verified Purchaser</span>' : ''}
+    rv.innerHTML = `<b class="rvx-who">${esc(rvCap(r.name))}${rvPlace(r).replace(' — ', ' · ')}</b>${rvTime(r.date)}${rvStars(r.rating)}${r.verified ? '<span class="rv-ver">✓ Verified Purchaser</span>' : ''}
       ${r.text ? `<p class="rv-text">“${esc(r.text)}”</p>` : ''}${r.reply ? `<div class="rv-reply"><b>Reply from FOMAXO</b><p>${esc(r.reply).replace(/\n/g, '<br>')}</p></div>` : ''}`;
     rv.scrollTop = 0; $('.rvx-in', el).scrollTop = 0;
     foot.textContent = `${k + 1} / ${n}`;
